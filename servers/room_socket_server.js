@@ -27,7 +27,6 @@ const AUTO_RESUME_ADB_PORT = process.env.QQQUEST_AUTO_RESUME_ADB_PORT || '5555';
 const AUTO_RESUME_COOLDOWN_MS = parseInt(process.env.QQQUEST_AUTO_RESUME_COOLDOWN_MS || '5000', 10);
 const AUTO_RESUME_COMMAND_TIMEOUT_MS = parseInt(process.env.QQQUEST_AUTO_RESUME_COMMAND_TIMEOUT_MS || '6000', 10);
 const USER_POSITION_SYNC_CHAPTER = parseInt(process.env.QQQUEST_USER_POSITION_SYNC_CHAPTER || '5', 10);
-const USER_POSITION_COMMAND_COOLDOWN_MS = parseInt(process.env.QQQUEST_USER_POSITION_COMMAND_COOLDOWN_MS || '1500', 10);
 
 if (!roomId || !roomName) {
     console.error('❌ 錯誤：缺少必要參數');
@@ -58,7 +57,9 @@ const clients = new Map();
 // 保存玩家信息: device_id -> { sequence, chapter, last_heartbeat_time, socket }
 const players = new Map();
 const autoResumeState = new Map();
-let desiredUserPositionZ = null;
+// 使用者位置目標：全部設定（每軸可為 null = 不調整）＋ 個別設備設定（優先）
+let desiredUserPosition = { x: null, y: null, z: null };
+const deviceUserPositions = new Map();   // device_id -> { x, y, z }
 
 // 序列號計數器
 let sequenceCounter = 0;
@@ -215,6 +216,10 @@ function handleMessage(socket, message, clientInfo) {
             handleUserTransformSync(socket, message, clientInfo);
             break;
 
+        case 'mruk_visualization_state':
+            handleMrukVisualizationState(socket, message, clientInfo);
+            break;
+
         // -------------------------
         // Legacy / Admin Protocol
         // -------------------------
@@ -237,6 +242,10 @@ function handleMessage(socket, message, clientInfo) {
 
         case 'set_user_position_target':
             handleSetUserPositionTarget(socket, message, clientInfo);
+            break;
+
+        case 'set_mruk_visualization': // Python UI Command
+            handleSetMrukVisualization(socket, message, clientInfo);
             break;
 
         case 'who':
@@ -281,6 +290,31 @@ function handleHeartbeat(socket, message, clientInfo) {
     player.timestamp = hb.timestamp;  // Store timestamp
     player.address = normalizeRemoteAddress(socket.remoteAddress);
 
+    // 頭顯位置／朝向（供後台「房間設備地圖」使用）。
+    // Unity 心跳 UpdateData() 帶的是 SpaceCalibrationMapper 座標；欄位名沿用 vrcontrol 協定
+    // （head_position / head_forward），同時容忍幾種常見寫法，避免版本差異就整個拿不到。
+    const headPos = normalizeVector3(hb.head_position || hb.headPosition || hb.head_pos || hb.hmd_position);
+    if (headPos) {
+        player.head_position = headPos;
+        player.head_forward = normalizeVector3(hb.head_forward || hb.headForward || hb.hmd_forward);
+        player.position_updated_at = Date.now();
+    }
+
+    // 頭盔離地高度（HeadsetHeightData）與 MRUK 藍空間狀態；舊版 App 沒有這些欄位就維持原值
+    const headsetHeight = normalizeHeadsetHeight(hb.headset_height);
+    if (headsetHeight) {
+        player.headset_height = headsetHeight;
+        player.headset_height_updated_at = Date.now();
+    }
+    if (typeof hb.mruk_visualization_requested === 'boolean') {
+        player.mruk_visualization = Object.assign(player.mruk_visualization || {}, {
+            requested_visible: hb.mruk_visualization_requested,
+            visible: hb.mruk_visualization_visible === true,
+            ready: hb.mruk_visualization_ready === true,
+            updated_at: Date.now()
+        });
+    }
+
     // Respond with PositionInfo (Update)
     // Unity expects: PositionInfo { player_count, ... }
     // Unity MsgType: "update"
@@ -315,7 +349,15 @@ function handleWho(socket, message, clientInfo) {
             focus_state: p.focus_state || null,
             last_focus_time: p.last_focus_time || null,
             last_adb_resume: p.last_adb_resume || null,
-            user_position_z: p.user_transform && p.user_transform.position ? p.user_transform.position.z : null
+            user_position_z: p.user_transform && p.user_transform.position ? p.user_transform.position.z : null,
+            user_position: p.user_transform && p.user_transform.position ? p.user_transform.position : null,
+            user_position_target: resolveUserPositionTarget(p),
+            head_position: p.head_position || null,
+            head_forward: p.head_forward || null,
+            position_updated_at: p.position_updated_at || null,
+            headset_height: p.headset_height || null,
+            headset_height_updated_at: p.headset_height_updated_at || null,
+            mruk_visualization: p.mruk_visualization || null
         });
     });
 
@@ -544,33 +586,115 @@ function handleAdminUnicast(socket, message, clientInfo) {
  * 更新房間記憶的使用者位置 z 值，必要時立即套用到目前連線中的設備。
  */
 function handleSetUserPositionTarget(socket, message, clientInfo) {
+    // payload: { x?, y?, z?, device_id?, clear?, apply_now?, force? }
+    //   沒有 device_id → 設定「全部」；有 device_id → 設定該台（clear: true = 移除該台設定，回到全部設定）
+    //   x / y / z 缺少或 null = 該軸不調整（舊版只送 z 也照常運作）
+    //   force: true = 不管目前章節，立即送給連線中的設備（後台按「套用」）
     const payload = message.data || {};
-    const nextZ = normalizeNumber(payload.z, null);
+    const deviceId = payload.device_id ? String(payload.device_id) : null;
+    const axes = normalizeAxisTarget(payload);
+    const applyNow = payload.apply_now !== false;
+    const force = payload.force === true;
 
-    if (nextZ === null) {
-        sendJson(socket, {
-            type: 'command_response',
-            success: false,
-            message: 'Missing or invalid z value'
-        });
-        return;
+    if (deviceId) {
+        if (payload.clear || !axes) {
+            deviceUserPositions.delete(deviceId);
+        } else {
+            deviceUserPositions.set(deviceId, axes);
+        }
+    } else {
+        desiredUserPosition = axes || { x: null, y: null, z: null };
     }
-
-    desiredUserPositionZ = nextZ;
 
     let appliedCount = 0;
-    if (payload.apply_now !== false) {
-        appliedCount = applySavedUserPositionTargetToEligiblePlayers('admin_set_target');
+    if (applyNow) {
+        if (deviceId) {
+            const player = players.get(deviceId);
+            if (player && maybeApplySavedUserPositionTarget(player, 'admin_set_device_target', force)) appliedCount = 1;
+        } else {
+            appliedCount = applySavedUserPositionTargetToEligiblePlayers('admin_set_target', force);
+        }
     }
 
-    log(`💾 User position target updated: z=${nextZ.toFixed(3)} apply_now=${payload.apply_now !== false} applied=${appliedCount}`);
+    const scope = deviceId ? `device ${deviceId}${payload.clear ? ' (cleared)' : ''}` : 'all';
+    log(`💾 User position target [${scope}] = ${formatAxes(deviceId ? deviceUserPositions.get(deviceId) : desiredUserPosition)} applied=${appliedCount}${force ? ' (force)' : ''}`);
 
     sendJson(socket, {
         type: 'command_response',
         success: true,
-        message: `User position target updated to ${nextZ.toFixed(3)}`,
+        message: `User position target updated (${scope})`,
         applied_count: appliedCount,
-        z: nextZ
+        target: deviceId ? (deviceUserPositions.get(deviceId) || null) : desiredUserPosition
+    });
+}
+
+/**
+ * 處理 App 回報的 MRUK 藍空間狀態（切換結果、網格數、錯誤）。
+ */
+function handleMrukVisualizationState(socket, message, clientInfo) {
+    const st = message.mruk_visualization_state || {};
+    const deviceId = st.device_id || clientInfo.device_id;
+    if (!deviceId) return;
+
+    clientInfo.device_id = deviceId;
+    let player = players.get(deviceId);
+    if (!player) {
+        player = createPlayer(deviceId, socket);
+    }
+    player.socket = socket;
+
+    player.mruk_visualization = Object.assign(player.mruk_visualization || {}, {
+        requested_visible: st.requested_visible === true,
+        visible: st.visible === true,
+        ready: st.ready === true,
+        mesh_count: normalizeInteger(st.mesh_count, 0),
+        status: String(st.status || '').slice(0, 32),
+        error: String(st.error || '').slice(0, 200),
+        request_id: String(st.request_id || '').slice(0, 128),
+        updated_at: Date.now()
+    });
+    const v = player.mruk_visualization;
+    log(`🧊 MRUK 藍空間 ${deviceId}: requested=${v.requested_visible} visible=${v.visible} ready=${v.ready} meshes=${v.mesh_count} status=${v.status}${v.error ? ' error=' + v.error : ''}`);
+}
+
+/**
+ * 後台切換 MRUK 藍空間顯示。
+ * payload: { visible: true/false, device_ids?: [...] }（沒給 device_ids = 全部連線中的設備）
+ */
+function handleSetMrukVisualization(socket, message, clientInfo) {
+    const payload = message.data || {};
+    if (typeof payload.visible !== 'boolean') {
+        sendJson(socket, { type: 'command_response', success: false, message: 'visible must be boolean' });
+        return;
+    }
+
+    const requested = Array.isArray(payload.device_ids) ? payload.device_ids.map(String) : null;
+    const targets = requested || Array.from(players.keys());
+    const sent = [];
+    const missing = [];
+    const requestId = `admin-${Date.now()}`;
+
+    targets.forEach((deviceId) => {
+        const player = players.get(deviceId);
+        if (!player || !player.socket || !player.socket.writable) {
+            missing.push(deviceId);
+            return;
+        }
+        sendJson(player.socket, {
+            message_type: 'mruk_visualization',
+            mruk_visualization: { device_id: deviceId, request_id: requestId, visible: payload.visible }
+        });
+        sent.push(deviceId);
+    });
+
+    log(`🧊 Set MRUK 藍空間 visible=${payload.visible} → sent [${sent.join(', ')}]${missing.length ? ' missing [' + missing.join(', ') + ']' : ''}`);
+    sendJson(socket, {
+        type: 'command_response',
+        success: sent.length > 0,
+        message: sent.length ? `Sent to ${sent.length} device(s)` : 'No connected target device',
+        sent,
+        missing,
+        request_id: requestId
     });
 }
 
@@ -653,10 +777,40 @@ function normalizeInteger(value, fallback = null) {
     return Math.trunc(parsed);
 }
 
-desiredUserPositionZ = normalizeNumber(process.env.QQQUEST_USER_POSITION_Z, null);
+desiredUserPosition = {
+    x: normalizeNumber(process.env.QQQUEST_USER_POSITION_X, null),
+    y: normalizeNumber(process.env.QQQUEST_USER_POSITION_Y, null),
+    z: normalizeNumber(process.env.QQQUEST_USER_POSITION_Z, null)
+};
+try {
+    const savedDevices = JSON.parse(process.env.QQQUEST_USER_POSITION_DEVICES || '{}');
+    Object.entries(savedDevices).forEach(([deviceId, axes]) => {
+        const t = normalizeAxisTarget(axes);
+        if (t) deviceUserPositions.set(deviceId, t);
+    });
+} catch (e) {
+    console.log(`⚠️ QQQUEST_USER_POSITION_DEVICES 解析失敗: ${e.message}`);
+}
 
 function normalizeChapter(value, fallback = -1) {
     return normalizeInteger(value, fallback);
+}
+
+function normalizeHeadsetHeight(value) {
+    // HeadsetHeightData：數值欄位 → number 或 null，布林欄位 → boolean
+    if (!value || typeof value !== 'object') return null;
+    const num = v => normalizeNumber(v, null);
+    return {
+        timestamp_ms: num(value.timestamp_ms),
+        tracking_valid: value.tracking_valid === true,
+        tracking_origin: String(value.tracking_origin || 'unknown').slice(0, 32),
+        located: value.located === true,
+        head_height_tracking_valid: value.head_height_tracking_valid === true,
+        head_height_tracking_m: num(value.head_height_tracking_m),
+        head_height_mruk_valid: value.head_height_mruk_valid === true,
+        head_height_mruk_m: num(value.head_height_mruk_m),
+        floor_offset_tracking_m: num(value.floor_offset_tracking_m)
+    };
 }
 
 function normalizeVector3(value) {
@@ -679,63 +833,88 @@ function normalizeVector3(value) {
     };
 }
 
-function buildUserPositionAdjustPayload(player, zValue, reason) {
+function normalizeAxisTarget(src) {
+    // { x, y, z } → 每軸 number 或 null；三軸都沒有則回傳 null
+    if (!src || typeof src !== 'object') return null;
+    // 注意：Number(null) === 0，所以 null / undefined / 空字串必須先擋掉，
+    // 否則「不調整」的軸會被當成 0 而把使用者位置歸零
+    const axis = v => (v === null || v === undefined || v === '') ? null : normalizeNumber(v, null);
+    const t = { x: axis(src.x), y: axis(src.y), z: axis(src.z) };
+    return (t.x === null && t.y === null && t.z === null) ? null : t;
+}
+
+function formatAxes(t) {
+    if (!t) return '(none)';
+    return ['x', 'y', 'z'].map(a => `${a}=${t[a] === null || t[a] === undefined ? '-' : Number(t[a]).toFixed(3)}`).join(' ');
+}
+
+function resolveUserPositionTarget(player) {
+    // 個別設定的軸優先，沒設的軸用全部設定
+    const own = deviceUserPositions.get(player.device_id) || {};
+    const pick = a => (own[a] !== null && own[a] !== undefined) ? own[a] : desiredUserPosition[a];
+    const t = { x: pick('x'), y: pick('y'), z: pick('z') };
+    return (t.x === null && t.y === null && t.z === null) ? null : t;
+}
+
+function buildUserPositionAdjustPayload(player, target, reason) {
+    // has_x / has_y / has_z 告訴 App 哪些軸要改；沒指定的軸不動。
+    // z 一律帶值：沒指定 z 時帶「目前的 z」，讓尚未更新的舊版 App（只認 z）不會被歸零。
+    const current = player.user_transform && player.user_transform.position ? player.user_transform.position : null;
+    const zValue = target.z !== null ? target.z : (current ? normalizeNumber(current.z, 0) : 0);
     return {
         message_type: 'user_position_adjust',
         user_position_adjust: {
             device_id: player.device_id,
+            x: target.x !== null ? target.x : 0,
+            y: target.y !== null ? target.y : 0,
             z: zValue,
+            has_x: target.x !== null,
+            has_y: target.y !== null,
+            has_z: target.z !== null,
             reason: reason || '',
             timestamp: Date.now()
         }
     };
 }
 
-function maybeApplySavedUserPositionTarget(player, reason = 'saved_target') {
+// force = true：後台手動套用，略過章節限制、「已在目標位置」與冷卻檢查，一定送出
+function maybeApplySavedUserPositionTarget(player, reason = 'saved_target', force = false) {
     if (!player || !player.socket || !player.socket.writable) {
         return false;
     }
 
-    if (desiredUserPositionZ === null) {
+    const target = resolveUserPositionTarget(player);
+    if (!target) {
         return false;
     }
 
     const currentChapter = normalizeChapter(player.chapter, -1);
     const canAutoApply = currentChapter === 0 || currentChapter === USER_POSITION_SYNC_CHAPTER;
-    if (!canAutoApply) {
+    if (!force && !canAutoApply) {
         return false;
     }
 
-    const currentZ = player.user_transform && player.user_transform.position
-        ? normalizeNumber(player.user_transform.position.z, null)
-        : null;
-
-    if (currentZ !== null && Math.abs(currentZ - desiredUserPositionZ) < 0.0005) {
-        player.last_user_position_command_z = desiredUserPositionZ;
+    // x/y/z 在 Unity 端是物件偏移（初始位置 + 值，重送無害），玩家位置不會跟著變，
+    // 所以不能用回報的玩家位置判斷「已套用」；改成同一組值在同一個章節（0 或 5）只自動送一次。
+    // 重連會建新的 player，自然會再送一次。force（後台按「套用」）一律送。
+    const key = formatAxes(target);
+    if (!force && player.last_user_position_command_key === key &&
+        player.last_user_position_command_chapter === currentChapter) {
         return false;
     }
 
-    const lastCommandZ = normalizeNumber(player.last_user_position_command_z, null);
-    const lastCommandAt = player.last_user_position_command_at || 0;
-    if (
-        lastCommandZ !== null &&
-        Math.abs(lastCommandZ - desiredUserPositionZ) < 0.0005 &&
-        Date.now() - lastCommandAt < USER_POSITION_COMMAND_COOLDOWN_MS
-    ) {
-        return false;
-    }
-
-    sendJson(player.socket, buildUserPositionAdjustPayload(player, desiredUserPositionZ, reason));
-    player.last_user_position_command_z = desiredUserPositionZ;
+    sendJson(player.socket, buildUserPositionAdjustPayload(player, target, reason));
+    player.last_user_position_command_key = key;
+    player.last_user_position_command_chapter = currentChapter;
     player.last_user_position_command_at = Date.now();
-    log(`📐 Apply saved user position ${player.device_id}: z=${desiredUserPositionZ.toFixed(3)} chapter=${currentChapter} reason=${reason}`);
+    log(`📐 Apply user position ${player.device_id}: ${key} chapter=${currentChapter} reason=${reason}${force ? ' (force)' : ''}`);
     return true;
 }
 
-function applySavedUserPositionTargetToEligiblePlayers(reason = 'saved_target') {
+function applySavedUserPositionTargetToEligiblePlayers(reason = 'saved_target', force = false) {
     let appliedCount = 0;
     players.forEach((player) => {
-        if (maybeApplySavedUserPositionTarget(player, reason)) {
+        if (maybeApplySavedUserPositionTarget(player, reason, force)) {
             appliedCount += 1;
         }
     });
@@ -933,9 +1112,7 @@ server.listen(socketPort, socketIp, () => {
     log(`📡 監聽地址: ${socketIp}:${socketPort}`);
     log(`🏠 房間: ${roomName} (ID: ${roomId})`);
     log(`🎮 Resume mode: manual resume only${AUTO_RESUME_REQUESTED ? ' (QQQUEST_AUTO_RESUME_ENABLED ignored)' : ''}`);
-    if (desiredUserPositionZ !== null) {
-        log(`📐 Saved user position target: z=${desiredUserPositionZ.toFixed(3)}`);
-    }
+    log(`📐 Saved user position target: ${formatAxes(desiredUserPosition)}; per-device: ${deviceUserPositions.size}`);
 
     // Stdout for Python manager
     process.stdout.write(JSON.stringify({

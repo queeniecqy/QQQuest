@@ -20,8 +20,12 @@ from utils.app_picker import app_override_dropdown, apply_package_override
 logger = get_logger(__name__)
 
 DEFAULT_GAME_PACKAGE = "com.Awespire.OrientalBeauty"
+
+
+def room_game_package(room) -> str:
+    """房間使用的 App package；沒設定的舊房間沿用東方美人。"""
+    return (getattr(room, "game_package", None) or "").strip() or DEFAULT_GAME_PACKAGE
 STATUS_TABLE_ROW_HEIGHT = 42
-USER_POSITION_SYNC_CHAPTER = 5
 
 # Socket 玩家 device_id 片段 → 別名 (10x) 對照表（單一真實來源）
 # socket `who` 回傳的 device_id 是 6 碼 hex（如 "d5d6cd"），不會對應到 registry 的 device_xxxx，
@@ -345,200 +349,8 @@ def chapter_for_display(chapter):
     return value - 1 if value > 1 else value
 
 
-def sync_user_position_input_state(room_id: str, device_id: str, current_z: Optional[float]) -> str:
-    """同步每台設備的位置輸入框，避免表格刷新時覆蓋掉使用者剛輸入的值。"""
-    input_key = f"user_position_input_{room_id}_{device_id}"
-    source_key = f"user_position_source_{room_id}_{device_id}"
-
-    if input_key not in st.session_state:
-        st.session_state[input_key] = current_z if current_z is not None else 0.0
-        st.session_state[source_key] = current_z
-        return input_key
-
-    previous_source = coerce_optional_float(st.session_state.get(source_key))
-    current_input = coerce_optional_float(st.session_state.get(input_key))
-
-    if current_z is not None:
-        is_synced_with_source = (
-            current_input is None or
-            previous_source is None or
-            abs(current_input - previous_source) < 1e-6
-        )
-        if is_synced_with_source:
-            st.session_state[input_key] = current_z
-
-    st.session_state[source_key] = current_z
-    return input_key
-
-
-def send_user_position_adjust_command(room: Room, device_id: str, new_z: float):
-    """發送單台設備的使用者位置 z 值調整指令。"""
-    from core.socket_client import SocketClient
-
-    save_success, save_message = save_room_user_position_and_sync(room, new_z, apply_now=False)
-    if not save_success:
-        return False, save_message
-
-    payload = {
-        "message_type": "user_position_adjust",
-        "user_position_adjust": {
-            "device_id": device_id,
-            "z": float(new_z),
-            "timestamp": int(time.time() * 1000)
-        }
-    }
-
-    try:
-        with SocketClient(room.socket_ip, room.socket_port) as client:
-            success, response = client.send_command(
-                "admin_unicast",
-                {
-                    "target_device_id": device_id,
-                    "data": payload
-                }
-            )
-    except Exception as exc:
-        return False, str(exc)
-
-    if not success:
-        return False, response.get("message", "送出位置調整失敗")
-
-    if response.get("success") is False:
-        return False, response.get("message", "目標設備未連線")
-
-    return True, f"{save_message}，{response.get('message', '已送出位置調整指令')}"
-
-
-def sync_room_user_position_input_state(room: Room) -> str:
-    """同步房間層級的共用 z 值輸入框。"""
-    input_key = f"room_user_position_input_{room.room_id}"
-    source_key = f"room_user_position_source_{room.room_id}"
-
-    saved_z = coerce_optional_float(getattr(room, "saved_user_position_z", None))
-    status_data = st.session_state.get(f"realtime_status_data_{room.room_id}", [])
-
-    if saved_z is None:
-        for row_data in status_data:
-            current_z = coerce_optional_float(row_data.get("user_position_z"))
-            if current_z is not None:
-                saved_z = current_z
-                break
-
-    if input_key not in st.session_state:
-        st.session_state[input_key] = saved_z if saved_z is not None else 0.0
-        st.session_state[source_key] = saved_z
-        return input_key
-
-    previous_source = coerce_optional_float(st.session_state.get(source_key))
-    current_input = coerce_optional_float(st.session_state.get(input_key))
-
-    if saved_z is not None:
-        is_synced_with_source = (
-            current_input is None or
-            previous_source is None or
-            abs(current_input - previous_source) < 1e-6
-        )
-        if is_synced_with_source:
-            st.session_state[input_key] = saved_z
-
-    st.session_state[source_key] = saved_z
-    return input_key
-
-
-def persist_room_user_position_z(room: Room, new_z: float):
-    """把房間的共用 z 值記錄到本地資料庫。"""
-    normalized_z = float(new_z)
-    room.saved_user_position_z = normalized_z
-    if not st.session_state.room_registry.update_room(room):
-        return False, "儲存房間位置設定失敗"
-    return True, "已儲存房間位置設定"
-
-
-def sync_room_user_position_target(room: Room, new_z: float, apply_now: bool):
-    """同步房間記憶的 z 值到正在運行的 room socket server。"""
-    from core.socket_client import SocketClient
-
-    if not room.socket_ip or not room.socket_port:
-        return False, "房間未設定 Socket Server"
-
-    try:
-        with SocketClient(room.socket_ip, room.socket_port) as client:
-            success, response = client.send_command(
-                "set_user_position_target",
-                {
-                    "z": float(new_z),
-                    "apply_now": apply_now
-                }
-            )
-    except Exception as exc:
-        return False, str(exc)
-
-    if not success:
-        return False, response.get("message", "同步房間位置設定失敗")
-
-    if response.get("success") is False:
-        return False, response.get("message", "同步房間位置設定失敗")
-
-    return True, response.get("message", "已同步房間位置設定")
-
-
-def save_room_user_position_and_sync(room: Room, new_z: float, apply_now: bool):
-    """先儲存本地 z 值，再同步到 server。"""
-    persist_success, persist_message = persist_room_user_position_z(room, new_z)
-    if not persist_success:
-        return False, persist_message
-
-    if not room.socket_ip or not room.socket_port:
-        return True, f"{persist_message}，房間尚未啟動 Socket Server"
-
-    sync_success, sync_message = sync_room_user_position_target(room, new_z, apply_now=apply_now)
-    if sync_success:
-        return True, sync_message
-
-    return False, f"{persist_message}，但同步到 Socket Server 失敗: {sync_message}"
-
-
-def render_room_user_position_bulk_controls(room: Room):
-    """渲染房間層級的共用 z 值與批量調整按鈕。"""
-    input_key = sync_room_user_position_input_state(room)
-    saved_z = coerce_optional_float(getattr(room, "saved_user_position_z", None))
-
-    st.markdown('<div class="position-bulk-controls"></div>', unsafe_allow_html=True)
-    value_col, action_col, info_col = st.columns([1.1, 1.05, 2.85])
-
-    with value_col:
-        st.number_input(
-            "使用者位置",
-            key=input_key,
-            step=0.1,
-            format="%.3f",
-            help="會存成這個房間的預設 z 值"
-        )
-
-    with action_col:
-        st.markdown('<div class="position-bulk-aligner"></div>', unsafe_allow_html=True)
-        if st.button(
-            "批量修改位置",
-            key=f"bulk_adjust_user_position_{room.room_id}",
-            type="primary",
-            width="stretch"
-        ):
-            target_z = coerce_optional_float(st.session_state.get(input_key))
-            if target_z is None:
-                st.error("共用 z 值格式無效")
-            else:
-                success_bulk, bulk_message = save_room_user_position_and_sync(room, target_z, apply_now=True)
-                if success_bulk:
-                    st.success(f"共用位置: {bulk_message}")
-                else:
-                    st.error(f"共用位置: {bulk_message}")
-
-    with info_col:
-        st.markdown('<div class="position-bulk-aligner"></div>', unsafe_allow_html=True)
-        saved_label = f"{saved_z:.3f}" if saved_z is not None else "尚未儲存"
-        st.caption(
-            f"目前記憶位置 z：{saved_label}。批量修改會送到目前連線中的設備，之後 client 重新連線並回到 chapter 0，或再次進入 chapter 5 時，也會自動套用這個值。"
-        )
+def _fmt_axis(value) -> str:
+    return "—" if value is None else f"{value:.3f}"
 
 
 @st.dialog("➕ 新增房間", width="large")
@@ -666,8 +478,7 @@ def add_room_dialog():
                             room.room_id,
                             room.name,
                             room.socket_ip,
-                            room.socket_port,
-                            room.saved_user_position_z
+                            room.socket_port
                         )
                         if success:
                             st.info(f"📡 Socket Server 已啟動: {room.socket_ip}:{room.socket_port}")
@@ -980,6 +791,22 @@ def edit_room_dialog(room: Room):
         st.info(f"📡 Socket Server 將在啟動時監聽 {socket_ip}:{socket_port}")
     else:
         st.caption("💡 留空 IP 地址則不會啟動 Socket Server")
+
+    # 房間使用的 App（章節切換的 Package Name、「切回遊戲」、Passthrough 偵測）
+    from core.app_list import load_app_list
+    app_options = {a["package"]: a["name"] for a in load_app_list()}
+    current_pkg = room_game_package(room_buffer)
+    app_options.setdefault(current_pkg, current_pkg)
+    pkg_key = f"edit_room_game_package_{room.room_id}"
+    pkg_list = list(app_options)
+    game_package = st.selectbox(
+        "房間使用的 App",
+        options=pkg_list,
+        index=pkg_list.index(current_pkg),
+        format_func=lambda pkg: f"{app_options[pkg]}（{pkg}）" if app_options[pkg] != pkg else pkg,
+        help="章節切換的 Package Name、「切回遊戲」與 Passthrough 偵測都用這個 App。清單在「動作管理」頁維護。",
+        key=pkg_key
+    )
     
     st.markdown("---")
     
@@ -1012,6 +839,7 @@ def edit_room_dialog(room: Room):
                             room_buffer.max_devices = st.session_state[max_dev_key]
                             room_buffer.socket_ip = st.session_state[ip_key]
                             room_buffer.socket_port = st.session_state[port_key]
+                            room_buffer.game_package = st.session_state[pkg_key]
                             st.session_state[f'editing_param_{room.room_id}'] = idx
                             
                         st.button("✏️", key=f"edit_param_{room.room_id}_{i}", on_click=on_edit_click)
@@ -1029,6 +857,7 @@ def edit_room_dialog(room: Room):
         room_buffer.max_devices = st.session_state[max_dev_key]
         room_buffer.socket_ip = st.session_state[ip_key]
         room_buffer.socket_port = st.session_state[port_key]
+        room_buffer.game_package = st.session_state[pkg_key]
         st.session_state[f'editing_param_{room.room_id}'] = -1
         
     st.button("➕ 新增參數", key=f"add_param_btn_{room.room_id}", on_click=on_add_click)
@@ -1063,6 +892,7 @@ def edit_room_dialog(room: Room):
                 room_buffer.max_devices = max_devices
                 room_buffer.socket_ip = socket_ip if socket_ip else None
                 room_buffer.socket_port = socket_port if socket_ip else None
+                room_buffer.game_package = None if game_package == DEFAULT_GAME_PACKAGE else game_package
                 
                 if st.session_state.room_registry.update_room(room_buffer):
                     st.success(f"✅ 房間已更新")
@@ -1077,8 +907,7 @@ def edit_room_dialog(room: Room):
                                     room.room_id,
                                     room_buffer.name,
                                     room_buffer.socket_ip,
-                                    room_buffer.socket_port,
-                                    room_buffer.saved_user_position_z
+                                    room_buffer.socket_port
                                 )
 
                     st.session_state[f'edit_room_{room.room_id}'] = False
@@ -2007,6 +1836,14 @@ def render_realtime_status_content(room: Room, events, editable: bool = True, ed
                         message = p.get('message', '')
                         address = p.get('address', '')
                         user_position_z = coerce_optional_float(p.get('user_position_z'))
+                        _up = p.get('user_position') or {}
+                        user_position = {a: coerce_optional_float(_up.get(a)) for a in ("x", "y", "z")}
+                        if user_position["z"] is None:
+                            user_position["z"] = user_position_z
+                        user_position_text = (
+                            ", ".join(_fmt_axis(user_position[a]) for a in ("x", "y", "z"))
+                            if any(v is not None for v in user_position.values()) else ""
+                        )
 
                         current_time_str = extract_current_time_from_message(message)
 
@@ -2038,6 +1875,8 @@ def render_realtime_status_content(room: Room, events, editable: bool = True, ed
                             "language": lang_display,
                             "current_time": current_time_str,
                             "user_position_z": user_position_z,
+                            "user_position": user_position,
+                            "user_position_text": user_position_text,
                             "adb_target": adb_target
                         })
 
@@ -2103,9 +1942,9 @@ def render_realtime_status_content(room: Room, events, editable: bool = True, ed
                                 "chapter": st.column_config.NumberColumn("當前章節", format="%d", disabled=True),
                                 "language": st.column_config.TextColumn("語言", help="目前設定的語言（由語言切換指令記錄；0=中文、1=英文）", disabled=True),
                                 "current_time": st.column_config.TextColumn("當前時間", help="從心跳訊息解析的時間", disabled=True),
-                                "user_position_z": st.column_config.NumberColumn("使用者位置", format="%.3f", help="章節 5 時由 Client 回傳的 z 座標", disabled=True),
+                                "user_position_text": st.column_config.TextColumn("使用者位置 (x, y, z)", help="Client 在 chapter 0 / 5 時回報的位置", disabled=True),
                             },
-                            "column_order": ["device_id", "alias", "chapter", "language", "current_time", "user_position_z"],
+                            "column_order": ["device_id", "alias", "chapter", "language", "current_time", "user_position_text"],
                             "width": "stretch",
                             "row_height": STATUS_TABLE_ROW_HEIGHT,
                             "hide_index": True,
@@ -2160,6 +1999,7 @@ def render_realtime_status_content(room: Room, events, editable: bool = True, ed
 def render_realtime_status_markers(room: Room):
     """渲染每列旁邊的 Passthrough 紅色標記，可局部刷新。"""
     status_data = st.session_state.get(f"realtime_status_data_{room.room_id}", [])
+    game_package = room_game_package(room)
     st.markdown('<div class="resume-alert-marker-header"></div>', unsafe_allow_html=True)
 
     for row_data in status_data:
@@ -2169,7 +2009,7 @@ def render_realtime_status_markers(room: Room):
         if adb_target and hasattr(st.session_state.adb_manager, 'start_passthrough_logcat_monitor'):
             st.session_state.adb_manager.start_passthrough_logcat_monitor(
                 adb_target,
-                DEFAULT_GAME_PACKAGE,
+                game_package,
                 clear_logcat=True
             )
             passthrough_alert = st.session_state.adb_manager.get_passthrough_alert(adb_target)
@@ -2189,6 +2029,7 @@ def render_realtime_status_markers(room: Room):
 def render_realtime_status_actions(room: Room):
     """渲染固定的切回遊戲按鈕，不放進自動刷新 fragment。"""
     status_data = st.session_state.get(f"realtime_status_data_{room.room_id}", [])
+    game_package = room_game_package(room)
     st.markdown(
         '<div class="resume-game-action-column resume-game-action-header">操作</div>',
         unsafe_allow_html=True
@@ -2204,14 +2045,14 @@ def render_realtime_status_actions(room: Room):
             width="stretch",
             type="primary",
             disabled=not bool(adb_target),
-            help=f"先送 BACK，再用 explicit VR activity/monkey 將 {DEFAULT_GAME_PACKAGE} 帶回前景，並檢查 Quest 畫面焦點",
+            help=f"先送 BACK，再用 explicit VR activity/monkey 將 {game_package} 帶回前景，並檢查 Quest 畫面焦點",
             on_click=st.session_state.adb_manager.clear_passthrough_alert,
             args=(adb_target,)
         ):
             success_resume, resume_message = st.session_state.adb_manager.execute_resume_app(
                 adb_target,
                 {
-                    'package': DEFAULT_GAME_PACKAGE,
+                    'package': game_package,
                     'activity': 'com.unity3d.player.UnityPlayerGameActivity',
                     'send_back_first': True,
                     'back_count': 2,
@@ -2231,62 +2072,6 @@ def render_realtime_status_actions(room: Room):
                 st.success(f"{device_label}: {resume_message}")
             else:
                 st.error(f"{device_label}: {resume_message}")
-
-
-def render_realtime_status_position_adjustments(room: Room):
-    """渲染固定的 z 值調整欄，不跟隨表格 fragment 重建。"""
-    status_data = st.session_state.get(f"realtime_status_data_{room.room_id}", [])
-    st.markdown(
-        '<div class="position-adjust-column position-adjust-header">位置調整</div>',
-        unsafe_allow_html=True
-    )
-
-    for row_data in status_data:
-        device_id = row_data.get("device_id", "")
-        if not device_id:
-            continue
-
-        device_label = row_data.get("alias") or device_id
-        chapter = row_data.get("chapter", 0)
-        current_z = coerce_optional_float(row_data.get("user_position_z"))
-        can_adjust = chapter == USER_POSITION_SYNC_CHAPTER and current_z is not None
-        input_key = sync_user_position_input_state(room.room_id, device_id, current_z)
-        form_key = f"user_position_adjust_form_{room.room_id}_{device_id}"
-        submit_key = f"user_position_adjust_submit_{room.room_id}_{device_id}"
-
-        with st.form(form_key, border=False):
-            value_col, action_col = st.columns([0.95, 1.25], gap="small")
-
-            with value_col:
-                st.number_input(
-                    f"{device_label} z",
-                    key=input_key,
-                    step=0.1,
-                    format="%.3f",
-                    label_visibility="collapsed",
-                    disabled=not can_adjust,
-                    help="只會回寫 z 座標"
-                )
-
-            with action_col:
-                submitted = st.form_submit_button(
-                    "重新調整位置",
-                    key=submit_key,
-                    type="primary",
-                    width="stretch",
-                    disabled=not can_adjust
-                )
-
-            if submitted:
-                target_z = coerce_optional_float(st.session_state.get(input_key))
-                if target_z is None:
-                    st.error(f"{device_label}: z 值格式無效")
-                else:
-                    success_adjust, adjust_message = send_user_position_adjust_command(room, device_id, target_z)
-                    if success_adjust:
-                        st.success(f"{device_label}: {adjust_message}")
-                    else:
-                        st.error(f"{device_label}: {adjust_message}")
 
 
 @st.fragment(run_every="1s")
@@ -2379,6 +2164,98 @@ def send_language_command(room: Room, group_index: int, target_device_ids=None):
             return ok_count, fails
     except Exception as e:
         return 0, [f"連接失敗: {e}"]
+
+
+# 空間修正欄位：(軸, 標籤, step)。x/y/z 介面用 cm、送出時換成 m；yaw 用度。
+SPACE_ADJUST_FIELDS = [
+    ("x", "x 沿牆 (cm)", 0.5),
+    ("y", "y 上下 (cm)", 0.5),
+    ("z", "z 離牆 (cm)", 0.5),
+    ("yaw", "yaw (度)", 0.1),
+]
+
+
+def space_adjust_key(room: Room, dev_id, axis):
+    return f"space_{axis}_{room.room_id}_{dev_id}"
+
+
+def space_adjust_toast_key(room: Room):
+    return f"space_toast_{room.room_id}"
+
+
+def send_space_adjust_command(room: Room, dev_id):
+    """把介面上這台設備的空間修正值用 admin_unicast 送出（space_adjust，x/y/z 單位 m，yaw 單位度）。
+
+    這是 dialog（fragment）內按鈕的 on_click callback：callback 裡不能直接 st.toast，
+    否則會把整頁元素換掉、頁面變空白。結果先存進 session_state，由 render 時顯示。
+    """
+    from core.socket_client import SocketClient
+    values = {axis: float(st.session_state.get(space_adjust_key(room, dev_id, axis), 0.0))
+              for axis, _, _ in SPACE_ADJUST_FIELDS}
+    payload = {
+        "target_device_id": dev_id,
+        "data": {
+            "message_type": "space_adjust",
+            "space_adjust": {
+                "device_id": dev_id,
+                "x": values["x"] / 100.0,
+                "y": values["y"] / 100.0,
+                "z": values["z"] / 100.0,
+                "yaw": values["yaw"],
+                "reason": "admin",
+            },
+        },
+    }
+    name = get_sound_device_display(dev_id)
+    try:
+        with SocketClient(room.socket_ip, room.socket_port) as client:
+            ok, resp = client.send_command("admin_unicast", payload)
+        if ok and resp.get("success"):
+            result = (f"✅ {name} 空間修正：x={values['x']:.1f} y={values['y']:.1f} z={values['z']:.1f} cm, yaw={values['yaw']:.1f}°", None)
+        else:
+            result = (f"❌ {name}: {resp.get('message', '未知錯誤')}", "⚠️")
+    except Exception as e:
+        result = (f"❌ 連接失敗: {e}", "⚠️")
+    st.session_state[space_adjust_toast_key(room)] = result
+
+
+def reset_space_adjust(room: Room, dev_id):
+    """歸零並送出，Quest 回到掃描原始位置。"""
+    for axis, _, _ in SPACE_ADJUST_FIELDS:
+        st.session_state[space_adjust_key(room, dev_id, axis)] = 0.0
+    send_space_adjust_command(room, dev_id)
+
+
+def send_mruk_visualization_command(room: Room, visible: bool, target_device_ids=None):
+    """切換 MRUK 藍空間顯示（set_mruk_visualization）。target_device_ids=None → 全部連線中的設備。
+    回傳 (已送出的 device_id list, 失敗訊息 list)。"""
+    from core.socket_client import SocketClient
+    data = {"visible": bool(visible)}
+    if target_device_ids is not None:
+        data["device_ids"] = list(target_device_ids)
+    try:
+        with SocketClient(room.socket_ip, room.socket_port) as client:
+            ok, resp = client.send_command("set_mruk_visualization", data)
+    except Exception as e:
+        return [], [f"連接失敗: {e}"]
+    sent = list(resp.get("sent") or []) if isinstance(resp, dict) else []
+    fails = [f"{get_sound_device_display(d)}: 未連線" for d in (resp.get("missing") or [])] if isinstance(resp, dict) else []
+    if not ok and not sent and not fails:
+        fails.append(resp.get("message", "未知錯誤") if isinstance(resp, dict) else "未知錯誤")
+    return sent, fails
+
+
+def mruk_visualization_text(state) -> str:
+    """MRUK 藍空間狀態（server who 的 mruk_visualization）→ 顯示文字。"""
+    if not state:
+        return "—（App 未回報）"
+    if state.get("status") == "error":
+        return f"❌ 錯誤：{state.get('error') or '未知'}"
+    if not state.get("requested_visible"):
+        return "隱藏"
+    if state.get("visible"):
+        return f"✅ 顯示中 · {state.get('mesh_count') or 0} 個網格"
+    return "⏳ 準備顯示中…" if state.get("ready") else "⏳ 等待 MRUK 房間載入…"
 
 
 def render_sound_trigger_buttons(room: Room, sound_device_ids):
@@ -2547,8 +2424,7 @@ def room_view_dialog(room: Room):
                             room.room_id,
                             room.name,
                             room.socket_ip,
-                            room.socket_port,
-                            room.saved_user_position_z
+                            room.socket_port
                         )
                         if success:
                             st.success("✅ Socket Server 已重啟")
@@ -2562,8 +2438,7 @@ def room_view_dialog(room: Room):
                             room.room_id,
                             room.name,
                             room.socket_ip,
-                            room.socket_port,
-                            room.saved_user_position_z
+                            room.socket_port
                         )
                          if success:
                              st.success("✅ Server 啟動成功")
@@ -2604,9 +2479,7 @@ def room_view_dialog(room: Room):
             with col_ref:
                 auto_refresh = st.checkbox("🔄 局部刷新 (1s)", value=True, key=f"local_auto_refresh_{room.room_id}")
 
-            render_room_user_position_bulk_controls(room)
-
-            status_table_col, status_marker_col, status_action_col, status_position_col = st.columns([5.15, 0.18, 0.72, 1.65])
+            status_table_col, status_marker_col, status_action_col = st.columns([6.8, 0.18, 0.72])
 
             with status_table_col:
                 if auto_refresh:
@@ -2622,9 +2495,6 @@ def room_view_dialog(room: Room):
 
             with status_action_col:
                 render_realtime_status_actions(room)
-
-            with status_position_col:
-                render_realtime_status_position_adjustments(room)
 
         # Legacy full-page realtime block kept disabled; fragment path above renders the live UI.
         if False and socket_running:
@@ -2954,8 +2824,8 @@ def room_view_dialog(room: Room):
                     with col_pkg:
                         target_package = st.text_input(
                             "Package Name (選填)",
-                            value="com.Awespire.OrientalBeauty",
-                            help="指定目標 App 的 Package Name",
+                            value=room_game_package(room),
+                            help="指定目標 App 的 Package Name（預設為房間設定的 App，可在「編輯房間」修改）",
                             key=f"move_package_{room.room_id}"
                         )
             
@@ -3456,6 +3326,137 @@ def room_view_dialog(room: Room):
                                 if fails:
                                     st.toast("❌ 部分失敗：" + "；".join(fails), icon="⚠️")
 
+            # --- 空間修正 (Space Adjust) ---
+            st.divider()
+            st.markdown("#### 📐 空間修正 (Space Adjust)")
+            st.caption(
+                "掃描空間造成 MRUK 藍空間偏移時使用：藍空間和所有虛擬物件會一起相對真實房間移動（桌子的 Spatial Anchor 不受影響）。"
+                "軸向以前方 WALL_ART 為準：z = 離開牆面為正、x = 沿著牆面、y = 向上；yaw 繞 WALL_ART 旋轉，正值 = 由上往下看順時針。"
+                "數值是相對掃描原始位置的總修正量，不會累加；按「歸零」即還原。修正不會保存，App 每次重開都從掃描的原始位置開始。"
+            )
+
+            if not socket_running:
+                st.error("❌ Socket Server 未運行")
+            else:
+                space_online_players = []
+                from core.socket_client import SocketClient
+                try:
+                    with SocketClient(room.socket_ip, room.socket_port) as client:
+                        sp_ok, sp_resp = client.send_command("who")
+                        if sp_ok and "players" in sp_resp:
+                            space_online_players = sp_resp["players"]
+                except Exception:
+                    pass
+
+                if not space_online_players:
+                    st.info("暫無玩家連接")
+                else:
+                    # 每台頭顯偏移不同，一次只修一台
+                    space_dev = st.selectbox(
+                        "目標設備",
+                        options=[p["device_id"] for p in space_online_players],
+                        format_func=get_sound_device_display,
+                        key=f"space_dev_{room.room_id}",
+                    )
+
+                    space_cols = st.columns(len(SPACE_ADJUST_FIELDS))
+                    for col, (axis, label, step) in zip(space_cols, SPACE_ADJUST_FIELDS):
+                        key = space_adjust_key(room, space_dev, axis)
+                        st.session_state.setdefault(key, 0.0)
+                        with col:
+                            st.number_input(label, step=step, format="%.1f", key=key)
+
+                    space_toast = st.session_state.pop(space_adjust_toast_key(room), None)
+                    if space_toast:
+                        st.toast(space_toast[0], icon=space_toast[1])
+
+                    space_send, space_reset = st.columns(2)
+                    with space_send:
+                        st.button("📐 套用修正", key=f"space_send_{room.room_id}", use_container_width=True, type="primary",
+                                  on_click=send_space_adjust_command, args=(room, space_dev))
+                    with space_reset:
+                        st.button("↩️ 歸零", key=f"space_reset_{room.room_id}", use_container_width=True,
+                                  on_click=reset_space_adjust, args=(room, space_dev))
+
+            # --- MRUK 藍空間 ---
+            st.divider()
+            st.markdown("#### 🧊 MRUK 藍空間")
+            st.caption(
+                "在 Quest 上顯示或隱藏 MRUK 掃描出的房間網格（藍色半透明），用來檢查空間是否對齊。"
+                "只是除錯用的顯示，不影響碰撞、遮擋或場景物件。App 重開後預設隱藏。"
+            )
+
+            if not socket_running:
+                st.error("❌ Socket Server 未運行")
+            else:
+                mruk_players = []
+                from core.socket_client import SocketClient
+                try:
+                    with SocketClient(room.socket_ip, room.socket_port) as client:
+                        mk_ok, mk_resp = client.send_command("who")
+                        if mk_ok and "players" in mk_resp:
+                            mruk_players = mk_resp["players"]
+                except Exception:
+                    pass
+
+                if not mruk_players:
+                    st.info("暫無玩家連接")
+                else:
+                    # 這裡用 if st.button（不用 on_click）：dialog 內 callback 裡 st.toast 會讓頁面變空白
+                    mruk_cmd = None
+                    mruk_all_on, mruk_all_off = st.columns(2)
+                    with mruk_all_on:
+                        if st.button("👁️ 全部顯示", key=f"mruk_all_on_{room.room_id}", use_container_width=True, type="primary"):
+                            mruk_cmd = ("all", True)
+                    with mruk_all_off:
+                        if st.button("🙈 全部隱藏", key=f"mruk_all_off_{room.room_id}", use_container_width=True):
+                            mruk_cmd = ("all", False)
+
+                    mruk_rows = []
+                    for p in mruk_players:
+                        h = p.get("headset_height") or {}
+                        if not h:
+                            height = "—（App 未回報）"
+                        elif not h.get("tracking_valid"):
+                            height = "未追蹤"
+                        elif h.get("head_height_mruk_valid") and h.get("head_height_mruk_m") is not None:
+                            height = f"{float(h['head_height_mruk_m']):.2f} m"
+                        else:
+                            height = "—（MRUK 地面未載入）"
+                        mruk_rows.append({
+                            "設備": get_sound_device_display(p["device_id"]),
+                            "藍空間": mruk_visualization_text(p.get("mruk_visualization")),
+                            "頭盔離地（MRUK 地面）": height,
+                        })
+                    import pandas as pd
+                    st.dataframe(pd.DataFrame(mruk_rows), hide_index=True, use_container_width=True)
+
+                    mruk_ids = [p["device_id"] for p in mruk_players]
+                    mruk_selected = st.multiselect(
+                        "指定設備", options=mruk_ids, format_func=get_sound_device_display,
+                        key=f"mruk_sel_{room.room_id}",
+                    )
+                    mruk_sel_on, mruk_sel_off = st.columns(2)
+                    with mruk_sel_on:
+                        if st.button("選取 → 顯示", key=f"mruk_sel_on_{room.room_id}", use_container_width=True):
+                            mruk_cmd = ("selected", True)
+                    with mruk_sel_off:
+                        if st.button("選取 → 隱藏", key=f"mruk_sel_off_{room.room_id}", use_container_width=True):
+                            mruk_cmd = ("selected", False)
+
+                    if mruk_cmd:
+                        scope, visible = mruk_cmd
+                        label = "顯示" if visible else "隱藏"
+                        if scope == "selected" and not mruk_selected:
+                            st.toast("⚠️ 請至少選擇一台設備", icon="⚠️")
+                        else:
+                            sent, fails = send_mruk_visualization_command(
+                                room, visible, None if scope == "all" else mruk_selected)
+                            if sent:
+                                st.toast(f"✅ 已送出藍空間{label}（{len(sent)} 台），狀態幾秒內更新")
+                            if fails:
+                                st.toast("❌ " + "；".join(fails), icon="⚠️")
+
         with tab2:
             # 日誌視窗
             from core.socket_client import read_socket_server_log
@@ -3608,143 +3609,13 @@ def room_view_dialog(room: Room):
     
     st.markdown("---")
     
-    # 顯示設備列表
-    if not room_devices:
-        st.info("📭 房間內沒有設備，點擊「管理設備」添加設備")
-        return
-    
-    st.markdown("### 📱 房間內設備")
-    
-    # 獲取設備詳細狀態
-    from config.settings import DEVICE_UPDATE_INTERVAL
-    import time as time_module
-    
-    # 使用標籤頁分隔不同狀態的設備
-    tabs_data = []
-    if online_devices:
-        tabs_data.append(("🟢 在線", online_devices))
-    if offline_devices:
-        tabs_data.append(("🟠 離線", offline_devices))
-    if not_connected_devices:
-        tabs_data.append(("⚫ 未連接", not_connected_devices))
-    
-    if len(tabs_data) > 1:
-        # 多個狀態，使用標籤頁
-        tab_names = [f"{name} ({len(devs)})" for name, devs in tabs_data]
-        tabs = st.tabs(tab_names)
-        for tab, (name, devs) in zip(tabs, tabs_data):
-            with tab:
-                render_devices_in_room(devs, room)
-    elif len(tabs_data) == 1:
-        # 只有一種狀態，直接顯示
-        _, devs = tabs_data[0]
-        render_devices_in_room(devs, room)
-
-
-def render_devices_in_room(devices, room):
-    """在房間視圖中渲染設備卡片"""
-    from config.constants import STATUS_ICONS
-    from datetime import datetime
-    import time as time_module
-    
-    # 使用網格佈局（每行 2 個卡片）
-    cols_per_row = 2
-    for i in range(0, len(devices), cols_per_row):
-        cols = st.columns(cols_per_row)
-        for j, device in enumerate(devices[i:i+cols_per_row]):
-            with cols[j]:
-                # 狀態圖示
-                status_icon = STATUS_ICONS.get(device.status, "❓")
-                
-                # 卡片容器
-                with st.container(
-                    border=True,
-                    key=themed_card_key("device", room.room_id, device.device_id),
-                ):
-                    # 頂部：標題和選單按鈕
-                    col1, col2 = st.columns([4, 1])
-                    with col1:
-                        st.markdown(f"#### {status_icon} {device.display_name}")
-                    with col2:
-                        # 使用 popover 讓選單在按鈕正下方展開
-                        with st.popover("⋮", use_container_width=False):
-                            st.markdown("**操作選單**")
-                            
-                            # 執行動作
-                            if device.is_online:
-                                if st.button("⚡ 執行動作", key=f"room_dev_action_{device.device_id}", use_container_width=True):
-                                    # 關閉房間視圖，打開執行動作對話框
-                                    # 保存房間信息到 session state，以便在對話框中使用
-                                    st.session_state[f'execute_action_room_{device.device_id}'] = room.room_id
-                                    st.session_state[f'show_room_view_{room.room_id}'] = False
-                                    st.session_state[f'execute_action_on_{device.device_id}'] = True
-                                    st.rerun()
-                            else:
-                                st.button("⚡ 執行動作", key=f"room_dev_action_{device.device_id}", use_container_width=True, disabled=True)
-                                st.caption("（設備離線）")
-                            
-                            # 監看設備
-                            if device.is_online:
-                                if st.button("📺 監看設備", key=f"room_dev_monitor_{device.device_id}", use_container_width=True):
-                                    success, message = start_room_device_monitor(device, room)
-                                    if success:
-                                        st.success(f"✅ {message}")
-                                    else:
-                                        st.error(f"❌ {message}")
-                                    time_module.sleep(0.5)
-                            
-                            st.divider()
-                            
-                            # 移出房間
-                            if st.button("🚪 移出房間", key=f"room_dev_remove_{device.device_id}", use_container_width=True, type="secondary"):
-                                success, msg = st.session_state.room_registry.remove_device_from_room(
-                                    room.room_id,
-                                    device.device_id
-                                )
-                                if success:
-                                    st.success(f"✅ {msg}")
-                                    time_module.sleep(0.5)
-                                    st.rerun()
-                                else:
-                                    st.error(f"❌ {msg}")
-                    
-                    # 設備信息
-                    st.caption(f"序號: {device.serial}")
-                    
-                    if device.notes:
-                        st.caption(f"備註: {device.notes}")
-                    
-                    # 連線信息
-                    if device.is_online:
-                        st.success(f"🟢 在線 - {device.connection_string}")
-                        
-                        # 獲取詳細狀態
-                        device_status = st.session_state.adb_manager.get_device_status(device.connection_string)
-                        
-                        if device_status:
-                            col1, col2 = st.columns(2)
-                            
-                            with col1:
-                                if device_status.get('battery_level') is not None:
-                                    battery = device_status['battery_level']
-                                    st.metric("電量", f"{battery}%")
-                                
-                                if device_status.get('temperature') is not None:
-                                    temp = device_status['temperature']
-                                    st.metric("溫度", f"{temp}°C")
-                            
-                            with col2:
-                                if device_status.get('is_awake') is not None:
-                                    awake_status = "👁️ 清醒" if device_status['is_awake'] else "😴 休眠"
-                                    st.caption(awake_status)
-                                
-                                if device_status.get('uptime_seconds') is not None:
-                                    uptime = device_status['uptime_seconds']
-                                    hours = uptime // 3600
-                                    minutes = (uptime % 3600) // 60
-                                    st.caption(f"⏱️ 運行時間: {hours}h {minutes}m")
-                    else:
-                        st.error("🔴 離線")
+    # 設備區塊：房間設備地圖（滑過看詳情、點選操作）
+    from components.room_device_map import render_room_device_map
+    render_room_device_map(
+        room, room_devices,
+        on_monitor=start_room_device_monitor,
+        alias_resolver=resolve_device_alias,
+    )
 
 
 from components.time_reminder import time_reminder_component
@@ -4098,8 +3969,7 @@ def main():
                             room.room_id,
                             room.name,
                             room.socket_ip,
-                            room.socket_port,
-                            room.saved_user_position_z
+                            room.socket_port
                         )
                         if success:
                             st.success(f"✅ Socket Server 已重啟: {room.socket_ip}:{room.socket_port}")

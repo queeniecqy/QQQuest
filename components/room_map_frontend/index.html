@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<style>
+  :root {
+    --bg: #0f1420; --panel: #161c2b; --line: rgba(148,163,184,.12); --line-strong: rgba(148,163,184,.28);
+    --text: #e6eaf2; --muted: #8b95a8; --faint: #5b6577;
+    --live: #22c55e; --stale: #94a3b8; --warn: #f59e0b; --off: #ef4444; --sel: #60a5fa;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: transparent; color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang TC", "Noto Sans TC", "Segoe UI", sans-serif; }
+  #root { position: relative; padding: 2px 2px 6px; }
+
+  /* ---------- 圖例 ---------- */
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center;
+    font-size: 12px; color: #4b5563; margin: 0 2px 10px; }
+  body.dark .legend { color: #aab3c5; }
+  .legend .it { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .legend .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+  .legend .ring { width: 11px; height: 11px; border-radius: 50%; border: 1.5px dashed var(--off); display: inline-block; }
+
+  /* ---------- 地圖 ---------- */
+  .map-wrap { position: relative; width: 100%; margin: 0 auto; }
+  .map { position: absolute; inset: 0; border-radius: 14px; overflow: hidden;
+    background:
+      radial-gradient(120% 90% at 50% 40%, #1b2335 0%, #111725 60%, #0c111b 100%);
+    box-shadow: inset 0 0 0 1px rgba(148,163,184,.18), 0 6px 24px rgba(15,23,42,.18); }
+  .map svg.grid { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .axis-label { position: absolute; font-size: 10.5px; color: var(--faint); pointer-events: none;
+    letter-spacing: .3px; }
+  .size-badge { position: absolute; right: 10px; top: 9px; font-size: 11px; color: var(--muted);
+    background: rgba(15,20,32,.7); border: 1px solid var(--line-strong); padding: 2px 8px; border-radius: 999px; }
+  .overlay { position: absolute; inset: 0; z-index: 3; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 6px; text-align: center; padding: 24px; pointer-events: none; }
+  .overlay .box { background: rgba(12,17,27,.88); border: 1px solid rgba(148,163,184,.18);
+    border-radius: 12px; padding: 14px 18px; max-width: 360px; box-shadow: 0 6px 20px rgba(0,0,0,.3); z-index: 3; }
+  .overlay .t { font-size: 14px; color: #cbd5e1; font-weight: 600; }
+  .overlay .s { font-size: 12px; color: var(--muted); line-height: 1.55; margin-top: 6px; }
+
+  /* ---------- 設備標記 ---------- */
+  .mk { position: absolute; transform: translate(-50%, -50%); cursor: pointer; outline: none;
+    transition: left .9s cubic-bezier(.22,.8,.3,1), top .9s cubic-bezier(.22,.8,.3,1), opacity .3s; z-index: 2; }
+  .mk .body { position: relative; min-width: 34px; height: 34px; padding: 0 9px; border-radius: 999px;
+    display: flex; align-items: center; justify-content: center; font-size: 12.5px; font-weight: 700;
+    color: #06120a; background: var(--c); box-shadow: 0 2px 8px rgba(0,0,0,.4);
+    transition: transform .15s, box-shadow .15s; white-space: nowrap; }
+  .mk:hover .body, .mk:focus-visible .body { transform: scale(1.12); }
+  .mk.live .body::after { content: ""; position: absolute; inset: -6px; border-radius: 999px;
+    border: 2px solid var(--c); opacity: .0; animation: pulse 2.2s ease-out infinite; }
+  @keyframes pulse { 0% { transform: scale(.85); opacity: .55; } 100% { transform: scale(1.45); opacity: 0; } }
+  .mk.stale .body { color: #0b1220; opacity: .75; }
+  .mk.oob .body { box-shadow: 0 0 0 2px #0f1420, 0 0 0 4px var(--off); }
+  .mk.sel { z-index: 4; }
+  .mk.sel .body { box-shadow: 0 0 0 3px #0f1420, 0 0 0 5px var(--sel), 0 0 18px 4px rgba(96,165,250,.55); }
+  .mk .hd { position: absolute; left: 50%; top: 50%; width: 0; height: 0; pointer-events: none; }
+  .mk .hd i { position: absolute; left: -6px; top: -32px; width: 0; height: 0;
+    border-left: 6px solid transparent; border-right: 6px solid transparent; border-bottom: 10px solid var(--c);
+    filter: drop-shadow(0 1px 2px rgba(0,0,0,.5)); }
+
+  /* ---------- 未定位設備 ---------- */
+  .tray { margin-top: 12px; }
+  .tray h4 { margin: 0 2px 8px; font-size: 12.5px; font-weight: 600; color: #4b5563; }
+  body.dark .tray h4 { color: #aab3c5; }
+  .tray h4 span { font-weight: 400; color: #9aa3b2; margin-left: 6px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px 6px 10px; border-radius: 10px;
+    background: #f4f6fa; border: 1px solid #e3e7ef; cursor: pointer; font-size: 12.5px; color: #1f2937;
+    outline: none; transition: border-color .15s, box-shadow .15s, transform .12s; }
+  body.dark .chip { background: #1a2131; border-color: #2a3346; color: #e6eaf2; }
+  .chip:hover, .chip:focus-visible { border-color: #a5b4cc; transform: translateY(-1px); }
+  .chip.sel { border-color: var(--sel); box-shadow: 0 0 0 3px rgba(96,165,250,.28); }
+  .chip .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--c); flex: none; }
+  .chip b { font-weight: 700; }
+  .chip small { color: #8a93a3; font-size: 11.5px; }
+  body.dark .chip small { color: #8b95a8; }
+
+  /* ---------- 詳情小卡片 ---------- */
+  .tip { position: absolute; z-index: 10; width: 264px; pointer-events: none; opacity: 0;
+    transform: translateY(4px); transition: opacity .12s, transform .12s;
+    background: rgba(17,22,34,.97); color: var(--text); border: 1px solid rgba(148,163,184,.22);
+    border-radius: 12px; box-shadow: 0 12px 32px rgba(0,0,0,.38); padding: 12px 13px 10px; }
+  .tip.show { opacity: 1; transform: translateY(0); }
+  .tip .hd1 { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .tip .nm { font-size: 15px; font-weight: 700; }
+  .tip .st { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 600;
+    padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--c) 18%, transparent); color: var(--c); }
+  .tip .st i { width: 7px; height: 7px; border-radius: 50%; background: var(--c); }
+  .tip .ip { margin-top: 2px; font-size: 11px; color: var(--muted); font-family: ui-monospace, Menlo, monospace; }
+  .tip .why { margin-top: 8px; font-size: 11.5px; color: #fbbf24; line-height: 1.5; }
+  .tip .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; margin-top: 10px;
+    padding-top: 10px; border-top: 1px solid rgba(148,163,184,.14); }
+  .tip .k { font-size: 10.5px; color: var(--muted); }
+  .tip .v { font-size: 12.5px; font-weight: 600; margin-top: 1px; }
+  .tip .mruk { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-top: 8px;
+    padding-top: 8px; border-top: 1px solid rgba(148,163,184,.14); }
+  .tip .ft { margin-top: 10px; font-size: 11px; color: #93c5fd; display: flex; align-items: center; gap: 6px; }
+</style>
+</head>
+<body>
+<div id="root">
+  <div class="legend" id="legend"></div>
+  <div class="map-wrap" id="mapWrap"><div class="map" id="map"></div></div>
+  <div class="tray" id="tray"></div>
+  <div class="tip" id="tip"></div>
+</div>
+<script>
+(function () {
+  // ===== Streamlit 元件協定（apiVersion 1；與 streamlit 1.50 前端程式碼核對過）=====
+  function post(type, extra) { window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type: type }, extra || {}), "*"); }
+  function setValue(v) { post("streamlit:setComponentValue", { value: v, dataType: "json" }); }
+  let lastH = 0;
+  function setHeight() {
+    const h = Math.ceil(document.getElementById("root").getBoundingClientRect().height) + 4;
+    if (Math.abs(h - lastH) > 1) { lastH = h; post("streamlit:setFrameHeight", { height: h }); }
+  }
+
+  const COLORS = { live: "#22c55e", stale: "#94a3b8", no_pos: "#f59e0b", no_app: "#f59e0b",
+                   no_socket: "#a78bfa", offline: "#ef4444" };
+  const STATE_TEXT = { live: "即時定位中", stale: "位置過舊", no_pos: "未回報位置", no_app: "App 未連線",
+                       no_socket: "伺服器未啟動", offline: "離線" };
+
+  const mapWrap = document.getElementById("mapWrap"), map = document.getElementById("map"),
+        tray = document.getElementById("tray"), tip = document.getElementById("tip"),
+        legend = document.getElementById("legend"), root = document.getElementById("root");
+
+  let D = null;              // 最新一次 Python 傳來的資料
+  let selected = null;       // 目前選取的設備
+  let hovered = null;        // 目前 hover 的設備（重繪後要保留小卡片）
+  const markers = new Map(); // id -> 地圖標記元素（重繪時只更新、不重建 → 可平滑移動）
+  let gridKey = "";
+
+  function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+  function ago(sec) {
+    if (sec == null) return "—";
+    if (sec < 2) return "剛剛";
+    if (sec < 60) return Math.round(sec) + " 秒前";
+    if (sec < 3600) return Math.round(sec / 60) + " 分前";
+    return Math.round(sec / 3600) + " 小時前";
+  }
+  function byId(id) { return (D && D.devices || []).find(d => d.id === id); }
+
+  function choose(id) {
+    selected = (selected === id) ? null : id;   // 再點一次同一台 = 取消選取
+    paintSelection();
+    setValue({ device_id: selected, ts: Date.now() });
+  }
+
+  // ---------- 圖例 ----------
+  function renderLegend() {
+    const items = [["live", "即時定位"], ["stale", "位置過舊（超過 " + D.stale_seconds + " 秒沒更新）"],
+                   ["no_app", "連得上但沒回報位置"], ["offline", "離線"]];
+    legend.innerHTML = items.map(([k, t]) => `<span class="it"><span class="dot" style="background:${COLORS[k]}"></span>${t}</span>`).join("") +
+      `<span class="it"><span class="ring"></span>超出場地範圍</span>` +
+      `<span class="it" style="opacity:.8">▲ 面向方向</span>`;
+  }
+
+  // ---------- 網格（場地尺寸變了才重畫）----------
+  function renderGrid() {
+    const r = D.room, key = [r.width, r.depth, r.origin_x, r.origin_z].join("|");
+    // 依場地長寬比決定地圖比例；過扁或過長時限制，避免地圖變成一條線
+    const ratio = Math.min(2.2, Math.max(0.45, r.depth / r.width));
+    mapWrap.style.aspectRatio = `${1} / ${ratio}`;                // 寬:高 = 場地寬:深
+    mapWrap.style.maxWidth = Math.round(540 / ratio) + "px";     // 地圖最高約 540px，寬度依場地比例
+    if (key === gridKey) return;
+    gridKey = key;
+    map.querySelectorAll(".axis-label,.size-badge,svg.grid").forEach(n => n.remove());
+
+    const W = r.width, H = r.depth, stepX = W <= 12 ? 1 : Math.ceil(W / 12), stepZ = H <= 12 ? 1 : Math.ceil(H / 12);
+    let lines = "";
+    for (let m = Math.ceil(-W / 2 / stepX) * stepX; m <= W / 2 + 1e-6; m += stepX) {
+      const x = (m + W / 2) / W * 100;
+      lines += `<line x1="${x}" y1="0" x2="${x}" y2="100" stroke="${Math.abs(m) < 1e-6 ? "rgba(96,165,250,.45)" : "rgba(148,163,184,.12)"}" stroke-width="${Math.abs(m) < 1e-6 ? 0.35 : 0.25}" ${Math.abs(m) < 1e-6 ? 'stroke-dasharray="1.2 1.2"' : ""} vector-effect="non-scaling-stroke"/>`;
+    }
+    for (let m = Math.ceil(-H / 2 / stepZ) * stepZ; m <= H / 2 + 1e-6; m += stepZ) {
+      const y = 100 - (m + H / 2) / H * 100;
+      lines += `<line x1="0" y1="${y}" x2="100" y2="${y}" stroke="${Math.abs(m) < 1e-6 ? "rgba(96,165,250,.45)" : "rgba(148,163,184,.12)"}" stroke-width="${Math.abs(m) < 1e-6 ? 0.35 : 0.25}" ${Math.abs(m) < 1e-6 ? 'stroke-dasharray="1.2 1.2"' : ""} vector-effect="non-scaling-stroke"/>`;
+    }
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", "grid"); svg.setAttribute("viewBox", "0 0 100 100"); svg.setAttribute("preserveAspectRatio", "none");
+    svg.innerHTML = lines + `<circle cx="50" cy="50" r="0.9" fill="rgba(96,165,250,.7)"/>`;
+    map.prepend(svg);
+
+    const fmt = v => (Math.round(v * 10) / 10).toString();
+    const labels = [
+      [`left:8px;bottom:6px`, `X ${fmt(r.origin_x - W / 2)} m`],
+      [`right:8px;bottom:6px`, `X ${fmt(r.origin_x + W / 2)} m →`],
+      [`left:8px;top:8px`, `↑ Z ${fmt(r.origin_z + H / 2)} m`],
+      [`left:calc(50% + 6px);top:calc(50% + 4px)`, `原點 (${fmt(r.origin_x)}, ${fmt(r.origin_z)})`],
+    ];
+    labels.forEach(([css, t]) => { const n = document.createElement("div"); n.className = "axis-label"; n.style.cssText = css; n.textContent = t; map.appendChild(n); });
+    const b = document.createElement("div"); b.className = "size-badge"; b.textContent = `場地 ${fmt(W)} × ${fmt(H)} m`; map.appendChild(b);
+  }
+
+  // ---------- 設備標記（依 id 對應，只更新）----------
+  function project(p) {
+    const r = D.room, hw = r.width / 2, hd = r.depth / 2;
+    const wx = p.x - r.origin_x, wz = p.z - r.origin_z;
+    const oob = Math.abs(wx) > hw || Math.abs(wz) > hd;
+    const cx = Math.min(hw, Math.max(-hw, wx)), cz = Math.min(hd, Math.max(-hd, wz));
+    // 邊緣留 3% 內縮，避免被夾在邊上的標記被裁掉一半
+    const nx = 3 + (cx + hw) / r.width * 94, ny = 3 + (1 - (cz + hd) / r.depth) * 94;
+    return { nx, ny, oob };
+  }
+
+  function renderMarkers() {
+    const placed = D.devices.filter(d => d.pos && (d.state === "live" || d.state === "stale"));
+    const keep = new Set(placed.map(d => d.id));
+    for (const [id, el] of markers) if (!keep.has(id)) { el.remove(); markers.delete(id); }
+
+    placed.forEach(d => {
+      let el = markers.get(d.id);
+      if (!el) {
+        el = document.createElement("div");
+        el.className = "mk"; el.tabIndex = 0; el.setAttribute("role", "button");
+        el.innerHTML = `<div class="hd"><i></i></div><div class="body"></div>`;
+        el.addEventListener("mouseenter", () => { hovered = d.id; showTip(d.id, el); });
+        el.addEventListener("mouseleave", () => { hovered = null; hideTip(); });
+        el.addEventListener("focus", () => { hovered = d.id; showTip(d.id, el); });
+        el.addEventListener("blur", () => { hovered = null; hideTip(); });
+        el.addEventListener("click", e => { e.stopPropagation(); choose(d.id); });
+        el.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(d.id); } });
+        el.dataset.id = d.id;
+        map.appendChild(el);
+        markers.set(d.id, el);
+      }
+      const pr = project(d.pos);
+      el.style.left = pr.nx + "%"; el.style.top = pr.ny + "%";
+      el.style.setProperty("--c", COLORS[d.state]);
+      el.classList.toggle("live", d.state === "live");
+      el.classList.toggle("stale", d.state === "stale");
+      el.classList.toggle("oob", pr.oob);
+      el.setAttribute("aria-label", `${d.name}，${STATE_TEXT[d.state]}`);
+      el.querySelector(".body").textContent = d.name;
+      const hd = el.querySelector(".hd");
+      if (d.fwd && (Math.abs(d.fwd.x) + Math.abs(d.fwd.z)) > 1e-4) {
+        // 俯視圖：+X 往右、+Z 往上；CSS 旋轉 0° 指向上方
+        const deg = Math.atan2(d.fwd.x, d.fwd.z) * 180 / Math.PI;
+        hd.style.display = ""; hd.style.transform = `rotate(${deg}deg)`;
+      } else hd.style.display = "none";
+    });
+
+    // 地圖上的提示：伺服器沒開，或開了但還沒有人回報位置
+    let ov = map.querySelector(".overlay");
+    let msg = null;
+    if (D.socket === "none") msg = ["這個房間沒有設定 Socket Server", "到「編輯房間」設定 Socket Server 後，設備才能回報位置。下方仍可操作設備。"];
+    else if (D.socket === "stopped") msg = ["📡 房間伺服器未啟動", "啟動 Socket Server 後，Quest 上的 App 會回報位置並顯示在地圖上。"];
+    else if (!placed.length) msg = ["等待設備回報位置…", "需要 Quest 上的 App 正在執行並連上房間伺服器。沒有位置的設備列在下方，一樣可以點選操作。"];
+    if (msg) {
+      if (!ov) { ov = document.createElement("div"); ov.className = "overlay"; map.appendChild(ov); }
+      ov.innerHTML = `<div class="box"><div class="t">${esc(msg[0])}</div><div class="s">${esc(msg[1])}</div></div>`;
+    } else if (ov) ov.remove();
+  }
+
+  // ---------- 未定位設備 ----------
+  function renderTray() {
+    const rest = D.devices.filter(d => !(d.pos && (d.state === "live" || d.state === "stale")));
+    if (!rest.length) { tray.innerHTML = ""; return; }
+    const order = { no_pos: 0, no_app: 1, no_socket: 2, offline: 3 };
+    rest.sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9));
+    tray.innerHTML = `<h4>未顯示在地圖上的設備<span>${rest.length} 台 · 滑過看原因，點一下可操作</span></h4><div class="chips"></div>`;
+    const box = tray.querySelector(".chips");
+    rest.forEach(d => {
+      const c = document.createElement("div");
+      c.className = "chip" + (selected === d.id ? " sel" : ""); c.tabIndex = 0; c.setAttribute("role", "button");
+      c.dataset.id = d.id;
+      c.style.setProperty("--c", COLORS[d.state]);
+      c.innerHTML = `<span class="dot"></span><b>${esc(d.name)}</b><small>${esc(STATE_TEXT[d.state])}</small>`;
+      c.addEventListener("mouseenter", () => { hovered = d.id; showTip(d.id, c); });
+      c.addEventListener("mouseleave", () => { hovered = null; hideTip(); });
+      c.addEventListener("focus", () => { hovered = d.id; showTip(d.id, c); });
+      c.addEventListener("blur", () => { hovered = null; hideTip(); });
+      c.addEventListener("click", e => { e.stopPropagation(); choose(d.id); });
+      c.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(d.id); } });
+      box.appendChild(c);
+    });
+  }
+
+  function paintSelection() {
+    for (const [id, el] of markers) el.classList.toggle("sel", id === selected);
+    tray.querySelectorAll(".chip").forEach(c => c.classList.toggle("sel", c.dataset.id === selected));
+  }
+
+  // ---------- 詳情小卡片 ----------
+  function reason(d) {
+    if (d.state === "stale") return `位置已 ${ago(d.pos_age)}沒有更新，可能 App 卡住、頭盔被拿下或網路不穩。`;
+    if (d.state === "no_pos") return "App 有連上房間伺服器，但沒有回報位置（可能是舊版 App，或尚未完成空間校正）。";
+    if (d.state === "no_app") return "ADB 連得上，但 App 沒有連上房間伺服器（App 未開啟，或伺服器 IP/Port 設定不同）。";
+    if (d.state === "no_socket") return "房間伺服器未啟動，所以拿不到 App 回報的位置。";
+    if (d.state === "offline") return "ADB 連不上，App 也沒有回報。設備可能睡著、關機或不在同一個網路。";
+    return "";
+  }
+  // 頭盔離地高度：未回報（舊版 App）→ —；頭盔沒在追蹤（沒戴上）→ 未追蹤
+  function heightText(h, key) {
+    if (!h || !h.reported) return "—";
+    if (!h.tracking_valid) return "未追蹤";
+    return h[key] == null ? "—" : `${(+h[key]).toFixed(2)} m`;
+  }
+  function mrukText(m) {
+    if (!m) return "";
+    if (m.status === "error") return `錯誤（${m.error || "未知"}）`;
+    if (!m.requested) return "隱藏";
+    if (m.visible) return `顯示中 · ${m.mesh_count || 0} 個網格`;
+    return m.ready ? "準備顯示中…" : "等待 MRUK 房間載入…";
+  }
+  function showTip(id, anchor) {
+    const d = byId(id); if (!d) return;
+    const cells = [
+      ["電量", d.battery == null ? "—" : `${d.battery}%${d.charging ? " ⚡" : ""}`],
+      ["溫度", d.temperature == null ? "—" : `${(+d.temperature).toFixed(1)}°C`],
+      ["章節", d.chapter == null ? "—" : d.chapter],
+      ["語言", d.language || "—"],
+      ["劇情時間", d.story_time || "—"],
+      ["位置 (x, z)", d.pos ? `${d.pos.x.toFixed(2)}, ${d.pos.z.toFixed(2)} m` : "—"],
+      ["最後回報", ago(d.hb_age)],
+      ["ADB", d.adb_text || "—"],
+      ["離地（MRUK 地面）", heightText(d.height, "mruk_m")],
+      ["離地（系統地面）", heightText(d.height, "system_m")],
+    ];
+    const why = reason(d), mruk = mrukText(d.mruk);
+    tip.style.setProperty("--c", COLORS[d.state]);
+    tip.innerHTML =
+      `<div class="hd1"><div class="nm">${esc(d.name)}</div><span class="st"><i></i>${esc(STATE_TEXT[d.state])}</span></div>` +
+      `<div class="ip">${esc(d.ip || "沒有 IP")}</div>` +
+      (why ? `<div class="why">${esc(why)}</div>` : "") +
+      `<div class="grid">${cells.map(([k, v]) => `<div><div class="k">${k}</div><div class="v">${esc(v)}</div></div>`).join("")}</div>` +
+      (mruk ? `<div class="mruk"><span class="k">MRUK 藍空間</span><span class="v">${esc(mruk)}</span></div>` : "") +
+      `<div class="ft">${selected === d.id ? "✔ 已選取 · 再點一下取消" : "👆 點一下可操作這台"}</div>`;
+
+    // 定位：優先放在右邊；放不下改左邊；上下夾在元件範圍內
+    const rr = root.getBoundingClientRect(), ar = anchor.getBoundingClientRect();
+    tip.classList.add("show");
+    const tw = tip.offsetWidth, th = tip.offsetHeight, gap = 12;
+    let left = ar.right - rr.left + gap;
+    if (left + tw > rr.width - 4) left = ar.left - rr.left - tw - gap;
+    if (left < 4) left = Math.max(4, Math.min(rr.width - tw - 4, ar.left - rr.left + ar.width / 2 - tw / 2));
+    let top = ar.top - rr.top + ar.height / 2 - th / 2;
+    if (left === Math.max(4, Math.min(rr.width - tw - 4, ar.left - rr.left + ar.width / 2 - tw / 2))) {
+      top = ar.top - rr.top - th - gap;                 // 左右都放不下 → 放上方
+      if (top < 4) top = ar.bottom - rr.top + gap;
+    }
+    top = Math.max(4, Math.min(rr.height - th - 4, top));
+    tip.style.left = left + "px"; tip.style.top = top + "px";
+  }
+  function hideTip() { tip.classList.remove("show"); }
+
+  // 點地圖空白處 / Esc = 取消選取
+  map.addEventListener("click", () => { if (selected) choose(selected); });
+  document.addEventListener("keydown", e => { if (e.key === "Escape" && selected) choose(selected); });
+
+  function render(args) {
+    D = args.data;
+    document.body.classList.toggle("dark", !!(args.theme_base === "dark"));
+    selected = D.selected || null;
+    renderLegend(); renderGrid(); renderMarkers(); renderTray(); paintSelection();
+    if (hovered) {   // 重繪後保留 hover 中的小卡片
+      const el = markers.get(hovered) || tray.querySelector(`.chip[data-id="${CSS.escape(hovered)}"]`);
+      if (el && byId(hovered)) showTip(hovered, el); else { hovered = null; hideTip(); }
+    }
+    setHeight();
+  }
+
+  window.addEventListener("message", ev => {
+    const m = ev.data;
+    if (!m || m.type !== "streamlit:render") return;
+    const args = m.args || {};
+    if (m.theme && m.theme.base) args.theme_base = m.theme.base;
+    render(args);
+  });
+  new ResizeObserver(() => { setHeight(); }).observe(document.getElementById("root"));
+  post("streamlit:componentReady", { apiVersion: 1 });
+})();
+</script>
+</body>
+</html>

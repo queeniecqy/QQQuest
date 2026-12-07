@@ -4,6 +4,7 @@ Socket Server 管理器
 """
 import subprocess
 import signal
+import json
 import os
 from pathlib import Path
 from typing import Dict, Optional, Tuple
@@ -54,7 +55,7 @@ class SocketServerManager:
         room_name: str,
         socket_ip: str,
         socket_port: int,
-        saved_user_position_z: Optional[float] = None
+        saved_user_position_z=None
     ) -> Tuple[bool, str]:
         """
         啟動房間的 Socket Server
@@ -103,10 +104,21 @@ class SocketServerManager:
             ]
 
             env = os.environ.copy()
-            if saved_user_position_z is not None:
-                env['QQQUEST_USER_POSITION_Z'] = str(saved_user_position_z)
+            # 使用者位置記憶：可傳 Room.user_position_targets()（x/y/z + 個別設備），
+            # 也相容舊寫法只傳一個 z 數值
+            targets = saved_user_position_z
+            if not isinstance(targets, dict):
+                targets = {"z": targets}
+            for axis in ("x", "y", "z"):
+                env_key = f'QQQUEST_USER_POSITION_{axis.upper()}'
+                if targets.get(axis) is not None:
+                    env[env_key] = str(float(targets[axis]))
+                else:
+                    env.pop(env_key, None)
+            if targets.get("devices"):
+                env['QQQUEST_USER_POSITION_DEVICES'] = json.dumps(targets["devices"])
             else:
-                env.pop('QQQUEST_USER_POSITION_Z', None)
+                env.pop('QQQUEST_USER_POSITION_DEVICES', None)
             
             logger.info(f"正在啟動 Socket Server: {room_name} ({socket_ip}:{socket_port})")
             logger.debug(f"執行命令: {' '.join(cmd)}")
@@ -247,7 +259,7 @@ class SocketServerManager:
         room_name: str,
         socket_ip: str,
         socket_port: int,
-        saved_user_position_z: Optional[float] = None
+        saved_user_position_z=None
     ) -> Tuple[bool, str]:
         """
         重啟房間的 Socket Server

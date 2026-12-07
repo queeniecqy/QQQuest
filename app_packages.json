@@ -10,8 +10,7 @@
   {
     "name": "三官出巡",
     "package": "com.AweSpire.ThreeTaoist"
-  }
-  ,
+  },
   {
     "name": "Smile_CH",
     "package": "com.imlab.Smile2_1_CH"
@@ -19,5 +18,17 @@
   {
     "name": "Smile_EN",
     "package": "com.imlab.Smile2_1_EN"
+  },
+  {
+    "name": "showroomVR",
+    "package": "com.Awespire.ShowroomVR"
+  },
+  {
+    "name": "100anns",
+    "package": "com.imlab.com.unity.lingjiushan.urp"
+  },
+  {
+    "name": "creatuveCoding",
+    "package": "com.artifacts3.com.unitytemplate.urpblank"
   }
 ]
