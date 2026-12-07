@@ -30,5 +30,9 @@
   {
     "name": "creatuveCoding",
     "package": "com.artifacts3.com.unitytemplate.urpblank"
+  },
+  {
+    "name": "creativeCoding 展覽模板",
+    "package": "com.JY.creativeCoding"
   }
 ]

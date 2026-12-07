@@ -49,6 +49,19 @@ class SocketServerManager:
             return False
         return False
     
+    def _script_for_room(self, room_id: str) -> Path:
+        """展覽房間使用專屬的 server，其他房間維持原本的 room_socket_server.js。"""
+        from core.exhibition import is_exhibition_room
+        from core.room_registry import RoomRegistry
+        registry = RoomRegistry()
+        try:
+            room = registry.get_room(room_id)
+        finally:
+            registry.close()
+        if room and is_exhibition_room(room):
+            return self.server_script.with_name("exhibition_socket_server.js")
+        return self.server_script
+
     def start_server(
         self,
         room_id: str,
@@ -83,8 +96,9 @@ class SocketServerManager:
                         del self.server_info[room_id]
             
             # 檢查腳本是否存在
-            if not self.server_script.exists():
-                error_msg = f"Socket Server 腳本不存在: {self.server_script}"
+            server_script = self._script_for_room(room_id)
+            if not server_script.exists():
+                error_msg = f"Socket Server 腳本不存在: {server_script}"
                 logger.error(error_msg)
                 return False, error_msg
             
@@ -96,7 +110,7 @@ class SocketServerManager:
             # 啟動 Node.js 進程
             cmd = [
                 'node',
-                str(self.server_script),
+                str(server_script),
                 room_id,
                 room_name,
                 socket_ip,

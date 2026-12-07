@@ -11,6 +11,7 @@ from components.control_panel_cards import (
     inject_control_panel_card_styles,
     themed_card_key,
 )
+from core import exhibition
 from core.room import Room
 from core.room_registry import RoomRegistry
 from config.constants import DeviceStatus, STATUS_ICONS
@@ -20,6 +21,7 @@ from utils.app_picker import app_override_dropdown, apply_package_override
 logger = get_logger(__name__)
 
 DEFAULT_GAME_PACKAGE = "com.Awespire.OrientalBeauty"
+EXHIBITION_PAGE = "pages/6_🖼️_展覽房間.py"
 
 
 def room_game_package(room) -> str:
@@ -405,6 +407,15 @@ def add_room_dialog():
         key="new_room_description"
     )
     
+    # 房間類型
+    is_exhibition = st.radio(
+        "房間類型",
+        ["一般房間", "🖼️ 展覽房間"],
+        horizontal=True,
+        help="展覽房間：Unity ExhibitionTemplate 專用，可從後台微調展場、作品位置與貼圖",
+        key="new_room_type"
+    ) == "🖼️ 展覽房間"
+
     # 最大設備數量
     max_devices = st.number_input(
         "最大設備數量",
@@ -436,8 +447,8 @@ def add_room_dialog():
             "Socket Server Port",
             min_value=1,
             max_value=65535,
-            value=3000,
-            key="new_room_socket_port"
+            value=exhibition.DEFAULT_PORT if is_exhibition else 3000,
+            key="new_room_socket_port_exhibition" if is_exhibition else "new_room_socket_port"
         )
     
     if socket_ip:
@@ -463,7 +474,9 @@ def add_room_dialog():
                 description=description if description else None,
                 max_devices=max_devices,
                 socket_ip=socket_ip if socket_ip else None,
-                socket_port=socket_port if socket_ip else None
+                socket_port=socket_port if socket_ip else None,
+                room_type=exhibition.ROOM_TYPE if is_exhibition else "standard",
+                game_package=exhibition.DEFAULT_PACKAGE if is_exhibition else None
             )
             
             if room:
@@ -3791,7 +3804,7 @@ def render_room_card(room: Room):
         with col1:
             # 可點擊的房間名稱（通過增加列寬度和減少每行卡片數量來顯示更多內容）
             if st.button(
-                f"{room.display_name}",
+                f"🖼️ {room.name}" if exhibition.is_exhibition_room(room) else f"{room.display_name}",
                 key=f"btn_room_name_{room.room_id}",
                 use_container_width=True,
                 type="secondary"
@@ -3942,6 +3955,11 @@ def main():
     # 處理房間對話框
     for room in rooms:
         if st.session_state.get(f'show_room_view_{room.room_id}'):
+            if exhibition.is_exhibition_room(room):
+                # 展覽房間有自己的控制頁面
+                st.session_state[f'show_room_view_{room.room_id}'] = False
+                st.session_state['exhibition_room_id'] = room.room_id
+                st.switch_page(EXHIBITION_PAGE)
             room_view_dialog(room)
         
         if st.session_state.get(f'edit_room_{room.room_id}'):

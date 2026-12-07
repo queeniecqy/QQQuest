@@ -98,6 +98,8 @@ class Room(BaseModel):
     name: str = Field(..., min_length=1, max_length=50, description="房間名稱")
     description: Optional[str] = Field(None, max_length=200, description="房間說明")
     max_devices: int = Field(default=0, ge=0, description="最大設備數量（0=無限制）")
+    # standard = 一般房間；exhibition = 展覽房間（使用專屬的 Socket Server 與控制頁面，見 core/exhibition.py）
+    room_type: str = Field(default="standard", description="房間類型")
     device_ids: List[str] = Field(default_factory=list, description="房間內設備 ID 列表")
     
     # Socket Server 設定

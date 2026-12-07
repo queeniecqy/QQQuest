@@ -1,0 +1,21 @@
+[
+  {"path": "group1/主視覺", "title": "", "artist": "", "parts": ["展板", "說明牌", "說明牌 2"]},
+  {"path": "group1/作品A", "title": "", "artist": "", "parts": ["展板", "展板 2", "說明牌", "說明牌 2"]},
+  {"path": "group1/作品B", "title": "", "artist": "", "parts": ["展板", "說明牌"]},
+  {"path": "group1/作品C", "title": "", "artist": "", "parts": ["展板", "說明牌"]},
+  {"path": "group1/作品D", "title": "", "artist": "", "parts": ["展板", "說明牌"]},
+  {"path": "group1/作品E", "title": "", "artist": "", "parts": ["展板"]},
+  {"path": "group2/主視覺", "title": "", "artist": "", "parts": ["展板", "說明牌"]},
+  {"path": "group2/作品A", "title": "", "artist": "", "parts": ["展板", "說明牌"]},
+  {"path": "group2/作品B", "title": "", "artist": "", "parts": ["展板", "說明牌"]},
+  {"path": "group2/作品C", "title": "", "artist": "", "parts": ["展板", "說明牌"]},
+  {"path": "group2/作品D", "title": "", "artist": "", "parts": ["展板", "說明牌", "說明牌 2"]},
+  {"path": "group2/作品E", "title": "", "artist": "", "parts": ["展板"]},
+  {"path": "group3/主視覺", "title": "", "artist": "", "parts": ["展板", "說明牌"]},
+  {"path": "group3/作品A", "title": "", "artist": "", "parts": ["展板", "說明牌"]},
+  {"path": "group3/作品B", "title": "", "artist": "", "parts": ["展板", "說明牌"]},
+  {"path": "group3/作品C", "title": "", "artist": "", "parts": ["展板", "說明牌"]},
+  {"path": "group3/作品D", "title": "", "artist": "", "parts": ["展板", "說明牌"]},
+  {"path": "group3/作品E", "title": "", "artist": "", "parts": ["展板", "說明牌"]},
+  {"path": "group3/作品F", "title": "", "artist": "", "parts": ["展板", "展板 2", "說明牌"]}
+]

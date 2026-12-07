@@ -9,6 +9,9 @@
 
 ## [Unreleased]
 
+### ✨ 新增
+- 展覽房間：Unity ExhibitionTemplate 專用的房間類型，可微調展場 / 作品位置、更換貼圖並保存成 JSON（見 docs/EXHIBITION_ROOM.md）
+
 ### 開發中
 - CUE 排程系統
 - 時間碼同步
