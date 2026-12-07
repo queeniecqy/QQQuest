@@ -116,8 +116,7 @@ def ensure_socket_server_manager():
                             room.room_id,
                             room.name,
                             room.socket_ip,
-                            room.socket_port,
-                            room.saved_user_position_z
+                            room.socket_port
                         )
                         if success:
                             logger.info(f"✅ 自動啟動 Socket Server: {room.name}")

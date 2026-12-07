@@ -141,10 +141,25 @@ class ADBManager:
         if not device:
             return False, "缺少 device"
 
+        import time
+
         with self._passthrough_monitor_lock:
             existing = self._passthrough_monitors.get(device)
             if existing and existing.get('thread') and existing['thread'].is_alive():
                 return True, "監控已啟動"
+
+            # 退避：設備連不上時 `adb logcat -c` 每次都會卡滿 3 秒逾時。這個函式由每秒刷新的
+            # fragment 呼叫，若每秒都重試，所有 fragment 都會被拖住（排在後面的永遠輪不到、
+            # 按鈕點擊也會被吃掉）。所以失敗或監控很快就結束時，先等一段時間再重試。
+            retry_after = getattr(self, "_passthrough_retry_after", {})
+            self._passthrough_retry_after = retry_after
+            now = time.time()
+            if retry_after.get(device, 0) > now:
+                return False, "稍後重試（設備先前連不上）"
+            if existing and now - existing.get('started_at', 0) < 15:
+                # 上一個監控 15 秒內就結束了（多半是設備斷線），暫停重試
+                retry_after[device] = now + 15
+                return False, "監控剛結束，稍後重試"
 
             stop_event = threading.Event()
 
@@ -172,7 +187,8 @@ class ADBManager:
                     'process': process,
                     'thread': thread,
                     'stop_event': stop_event,
-                    'package': package
+                    'package': package,
+                    'started_at': time.time(),
                 }
                 thread.start()
 
@@ -180,7 +196,8 @@ class ADBManager:
                 return True, "監控已啟動"
 
             except Exception as e:
-                logger.warning(f"⚠️ 啟動 Passthrough logcat 監控失敗 ({device}): {e}")
+                retry_after[device] = time.time() + 30
+                logger.warning(f"⚠️ 啟動 Passthrough logcat 監控失敗 ({device})，30 秒後再試: {e}")
                 return False, str(e)
 
     def stop_passthrough_logcat_monitor(self, device: str) -> Tuple[bool, str]:
@@ -589,42 +606,96 @@ class ADBManager:
             logger.info(f"已啟用 TCP/IP 模式: {device}")
         return success, output
 
-    def prevent_sleep(self, device: str) -> Tuple[bool, str]:
+    # ------------------------------------------------------------------
+    # 音量（系統主音量 STREAM_MUSIC）
+    # ------------------------------------------------------------------
+    VOLUME_STREAM_MUSIC = 3
+    _VOLUME_RE = re.compile(r"volume is (-?\d+) in range \[(-?\d+)\.\.(-?\d+)\]")
+
+    def get_volume(self, device: str, stream: int = VOLUME_STREAM_MUSIC) -> Optional[Dict[str, int]]:
         """
-        讓 Quest 盡量不要進入休眠。
+        讀取設備目前音量。
 
-        為什麼需要：Quest 一旦真正休眠，adbd 會整個停止（實測 5555 與無線偵錯 TLS 埠
-        雙雙 Connection refused），而 Quest 不支援 Wake-on-LAN——Android 平台沒有
-        WoWLAN API，連 ArborXR 的「睡眠時保持連線」也只支援 PICO 而非 Quest。
-        也就是說「睡著後遠端叫醒」做不到，唯一辦法是一開始就別讓它睡。
+        走 AOSP 的 `cmd media_session volume --get`（VolumeCtrl → AudioService），
+        輸出格式為 `[V] volume is 8 in range [0..15]`。範圍（max）每台可能不同，
+        不要寫死 15，要用回傳的 min/max。
 
-        必須趁設備醒著（adb 可連）時套用。
-
-        限制（誠實說明）：
-        - stay_on_while_plugged_in 只在「插著電」時有效
-        - screen_off_timeout 只擋閒置計時器，擋不掉「摘下頭盔」觸發的睡眠
-        - prox_close 讓頭盔誤以為一直被戴著，是最有效的一項；但它是計時租約，
-          斷開 adb 連線後約 10 分鐘會自動恢復，需要定期重下
+        只調得到「系統主音量」：Unity 端自己的音量（AudioSource.volume 等）
+        會再乘在上面，這裡讀不到也調不到。
 
         Returns:
-            (是否全部成功, 每個步驟的結果說明)
+            {"cur": 8, "min": 0, "max": 15}；設備睡著／離線／指令不被支援時為 None
         """
-        steps = [
-            ("input keyevent KEYCODE_WAKEUP", "喚醒螢幕"),
-            ("settings put global stay_on_while_plugged_in 7", "插電時不休眠"),
-            ("settings put system screen_off_timeout 2147483647", "螢幕不自動關閉"),
-            ("am broadcast -a com.oculus.vrpowermanager.prox_close", "關閉近接感應器"),
-        ]
-        logs, all_ok = [], True
-        for cmd, label in steps:
-            ok, out = self.execute_command(f"shell {cmd}", device, timeout=15)
-            out = (out or "").strip().replace("\n", " ")[:80]
-            if ok:
-                logs.append(f"✅ {label}")
-            else:
-                all_ok = False
-                logs.append(f"❌ {label}：{out or '失敗'}")
-        return all_ok, "；".join(logs)
+        for prefix in ("cmd media_session", "media"):
+            ok, out = self.execute_command(
+                f"shell {prefix} volume --stream {stream} --get", device, timeout=10)
+            if not ok:
+                # 連線層級的失敗（離線、逾時）換指令也沒用，直接放棄
+                if "offline" in (out or "").lower() or "not found" in (out or "").lower() \
+                        or "超時" in (out or ""):
+                    return None
+                continue
+            m = self._VOLUME_RE.search(out or "")
+            if m:
+                return {"cur": int(m.group(1)), "min": int(m.group(2)), "max": int(m.group(3))}
+        return None
+
+    def set_volume(
+        self,
+        device: str,
+        value: Optional[int] = None,
+        stream: int = VOLUME_STREAM_MUSIC,
+        show: bool = False,
+        percent: Optional[float] = None,
+    ) -> Tuple[bool, str]:
+        """
+        設定音量為指定的格數，並回讀驗證。
+
+        回讀驗證很重要：不能只看指令有沒有報錯就說成功——系統可能把值夾住或擋下
+        （例如聽力保護機制），這時要如實回報「設了 N、實際是 M」。
+
+        Args:
+            value:   目標格數；會自動夾在 [min, max] 內
+            percent: 改用百分比（0~100）指定，依該台自己的範圍換算成格數。
+                     各台範圍可能不同，批次調成同樣「大聲程度」時用這個。
+                     （與 value 擇一；兩者都給時以 percent 為準）
+            show:    是否讓頭盔內跳出音量條（預設不跳，免得打擾戴著的人）
+
+        Returns:
+            (是否生效, 說明)
+        """
+        info = self.get_volume(device, stream)
+        if not info:
+            return False, "讀不到音量（設備睡著／離線，或不支援此指令）"
+
+        if percent is not None:
+            span = info["max"] - info["min"]
+            value = info["min"] + round(max(0.0, min(100.0, float(percent))) / 100.0 * span)
+        if value is None:
+            return False, "必須指定 value 或 percent"
+        target = max(info["min"], min(info["max"], int(value)))
+        cmd = f"shell cmd media_session volume --stream {stream} --set {target}"
+        if show:
+            cmd += " --show"
+        ok, out = self.execute_command(cmd, device, timeout=10)
+        if not ok or "error" in (out or "").lower():
+            return False, f"設定失敗：{(out or '').strip()[:100]}"
+
+        after = self.get_volume(device, stream)
+        if not after:
+            return False, "已送出設定，但回讀失敗，無法確認是否生效"
+        if after["cur"] != target:
+            return False, f"設了 {target}，但實際是 {after['cur']}（系統可能夾住或擋下了）"
+        return True, f"{after['cur']}/{after['max']}"
+
+    def get_volume_batch(
+        self, devices: List[str], max_workers: int = 10
+    ) -> Dict[str, Optional[Dict[str, int]]]:
+        """並行讀取多台設備的音量，回傳 {device: get_volume 結果}"""
+        if not devices:
+            return {}
+        with ThreadPoolExecutor(max_workers=min(max_workers, len(devices))) as ex:
+            return dict(zip(devices, ex.map(self.get_volume, devices)))
 
     WIRELESS_HELPER_PACKAGE = "tdg.oculuswirelessadb"
 

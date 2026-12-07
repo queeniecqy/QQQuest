@@ -103,7 +103,20 @@ class Room(BaseModel):
     # Socket Server 設定
     socket_ip: Optional[str] = Field(None, description="Socket Server IP 地址")
     socket_port: Optional[int] = Field(None, ge=1, le=65535, description="Socket Server 端口")
+    # 房間使用的 App：章節切換的 package_name、「切回遊戲」與 Passthrough 偵測都用它；None = 東方美人
+    game_package: Optional[str] = Field(None, max_length=200, description="房間使用的 App package")
     saved_user_position_z: Optional[float] = Field(None, description="房間記憶的使用者位置 z 座標")
+    saved_user_position_x: Optional[float] = Field(None, description="房間記憶的使用者位置 x 座標（None = 不調整）")
+    saved_user_position_y: Optional[float] = Field(None, description="房間記憶的使用者位置 y 座標（None = 不調整）")
+    # 單台設定，優先於上面的全部設定。key = App 回報的 device_id；值為 {"x","y","z"}，None = 該軸跟隨全部設定
+    device_user_positions: Dict[str, Dict[str, Optional[float]]] = Field(
+        default_factory=dict, description="個別設備的使用者位置設定")
+
+    # 房間設備地圖（俯視圖）的場地範圍，單位公尺；座標為 Unity 校正後空間的 x / z
+    map_width: float = Field(default=6.0, gt=0, description="地圖寬度（x 方向，公尺）")
+    map_depth: float = Field(default=6.0, gt=0, description="地圖深度（z 方向，公尺）")
+    map_origin_x: float = Field(default=0.0, description="地圖中心對應的 x 座標")
+    map_origin_z: float = Field(default=0.0, description="地圖中心對應的 z 座標")
     
     # 房間參數
     parameters: List[RoomParameter] = Field(default_factory=list, description="房間啟動參數列表")
@@ -112,6 +125,15 @@ class Room(BaseModel):
     created_at: datetime = Field(default_factory=datetime.now)
     updated_at: datetime = Field(default_factory=datetime.now)
     
+    def user_position_targets(self) -> dict:
+        """啟動 Socket Server 時帶入的使用者位置記憶（全部 + 個別設備）。"""
+        return {
+            "x": self.saved_user_position_x,
+            "y": self.saved_user_position_y,
+            "z": self.saved_user_position_z,
+            "devices": dict(self.device_user_positions or {}),
+        }
+
     @property
     def device_count(self) -> int:
         """獲取房間內設備數量"""

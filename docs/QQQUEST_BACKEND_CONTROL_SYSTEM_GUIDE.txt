@@ -198,9 +198,6 @@ scrcpy 是 Android 畫面鏡像工具。這個專案用它做 Quest 的監看牆
 
 4.5 Unity client
 
-- `CoPlayerSocketMgr.cs`
-  目前 root 這份是近期整合中實際在修改的主版本
-
 - `QuestFocusSafeTimeline.cs`
   監聽 Quest focus / pause 事件，讓 timeline / audio / focus 通知更穩定
 
@@ -208,7 +205,10 @@ scrcpy 是 Android 畫面鏡像工具。這個專案用它做 Quest 的監看牆
   用來接收 `height_calibration` 命令並調整指定物件高度
 
 - `client_scripts/CoPlayerSocketMgr.cs`
-  另一份 CoPlayerSocketMgr 副本。它可能是舊版、備份版、或 Unity 專案內另一個來源。真正 build 時哪一份生效，要以 Unity 專案內實際掛載與引用為準
+  Quest 端主通訊管理器，頭盔實際使用的版本（唯一一份；原本 root 的副本已刪除）
+
+- `client_scripts/SpaceCorrectionClient.cs`
+  接收 `space_adjust` 命令，透過 TrackingSpace 讓 MRUK 藍空間與虛擬物件一起相對真實房間移動
 
 
 4.6 資料檔
@@ -502,7 +502,7 @@ client 收到 `move_command` 後會：
 
 9.7 使用者位置同步
 
-root `CoPlayerSocketMgr.cs` 目前有一個 public 欄位：
+`client_scripts/CoPlayerSocketMgr.cs` 目前有一個 public 欄位：
 
 - `UserPositionTransform`
 
@@ -1049,7 +1049,7 @@ Python `execute_launch_app()` 目前會透過 ADB `am start` 傳入：
 - `qqquest_server_ip`
 - `qqquest_server_port`
 
-但是就目前 root `CoPlayerSocketMgr.cs` 的程式碼來看，它本身沒有直接讀取 Android Intent extra 的邏輯。
+但是就目前 `client_scripts/CoPlayerSocketMgr.cs` 的程式碼來看，它本身沒有直接讀取 Android Intent extra 的邏輯。
 
 這代表：
 

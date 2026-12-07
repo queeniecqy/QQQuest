@@ -114,11 +114,33 @@ st.markdown("""
     div[class*="st-key-btn_add_device"] button,
     div[class*="st-key-btn_refresh"] button,
     div[class*="st-key-btn_batch_connect"] button,
-    div[class*="st-key-btn_no_sleep"] button,
-    div[class*="st-key-btn_install_helper"] button {
+    div[class*="st-key-btn_install_helper"] button,
+    div[class*="st-key-btn_volume_read"] button {
         min-height: 2.6rem !important;
         border-radius: 8px !important;
         font-weight: 500 !important;
+        padding-left: 1.2rem !important;
+        padding-right: 1.2rem !important;
+        white-space: nowrap !important;   /* 按鈕內文字固定一行 */
+    }
+    div[class*="st-key-btn_add_device"] button p,
+    div[class*="st-key-btn_refresh"] button p,
+    div[class*="st-key-btn_batch_connect"] button p,
+    div[class*="st-key-btn_install_helper"] button p,
+    div[class*="st-key-btn_volume_read"] button p {
+        white-space: nowrap !important;
+    }
+
+    /* 工具列排版：按鈕依文字寬度排列（不再均分欄寬），水平間距 2.5rem(40px)。
+       空間不夠時是「整顆按鈕換到下一行」，而不是把按鈕內的文字擠成兩行。 */
+    div[data-testid="stHorizontalBlock"]:has(div[class*="st-key-btn_add_device"]) {
+        flex-wrap: wrap !important;
+        gap: 0.75rem 2.5rem !important;   /* 垂直 0.75rem、水平 2.5rem */
+    }
+    div[data-testid="stHorizontalBlock"]:has(div[class*="st-key-btn_add_device"]) > div[data-testid="stColumn"] {
+        flex: 0 0 auto !important;
+        width: auto !important;
+        min-width: 9rem !important;       /* 短標籤的按鈕也不要太小顆 */
     }
 
     /* 工具列整排與下方內容拉開距離 */
@@ -720,6 +742,28 @@ def render_device_card(device: Device):
                             st.warning("⚠️ 設備沒有 IP 地址，無法重新連線")
                             logger.warning(f"⚠️ 設備 {device.display_name} 沒有 IP 地址")
                 
+                # 單台音量調整（需先用工具列「🔊 讀取音量」取得該台的音量範圍）
+                _pv = st.session_state.get('device_volume', {}).get(device.device_id)
+                if device.is_online and _pv and _pv.get('max'):
+                    st.markdown("**🔊 音量**")
+                    # key 帶入目前值：重新讀取後滑桿會重設為新的實際值，而不是卡在舊值
+                    _new_vol = st.slider("音量", _pv['min'], _pv['max'], _pv['cur'],
+                                         key=f"vol_slider_{device.device_id}_{_pv['cur']}",
+                                         label_visibility="collapsed")
+                    if st.button("🔊 套用音量", key=f"vol_apply_{device.device_id}", use_container_width=True):
+                        _adb_one = st.session_state.adb_manager
+                        _s_ok, _s_msg = _adb_one.set_volume(device.connection_string, _new_vol)
+                        _fresh = _adb_one.get_volume(device.connection_string)
+                        if _fresh:
+                            st.session_state.setdefault('device_volume', {})[device.device_id] = {
+                                **_fresh, 'ts': datetime.now()}
+                        st.session_state.volume_result = {
+                            'label': f"{device.display_name} 音量", 'ok': 1 if _s_ok else 0, 'total': 1,
+                            'fail': [] if _s_ok else [(device.display_name, _s_msg)], 'offline': 0}
+                        st.rerun()
+                elif device.is_online:
+                    st.caption("🔊 先按工具列「讀取音量」才能調整這台")
+
                 if st.button("⚙️ 編輯設定", key=f"edit_{device.device_id}", use_container_width=True):
                     st.session_state[f'edit_device_{device.device_id}'] = True
                     st.rerun()
@@ -755,6 +799,22 @@ def render_device_card(device: Device):
                 ping_color = "🟢" if device.ping_ms < 50 else "🟡" if device.ping_ms < 100 else "🔴"
                 st.markdown(f"{ping_color} Ping：{device.ping_ms:.0f}ms")
         
+        # 音量（來自工具列「🔊 讀取音量」的快取；不在每次自動刷新時讀，免得 9 台一直被敲）
+        _vol = st.session_state.get('device_volume', {}).get(device.device_id)
+        if _vol and device.is_online and _vol.get('max'):
+            _vol_pct = round((_vol['cur'] - _vol['min']) / max(1, _vol['max'] - _vol['min']) * 100)
+            _vol_icon = "🔇" if _vol['cur'] <= _vol['min'] else "🔊"
+            _vol_age = (datetime.now() - _vol['ts']).total_seconds()
+            if _vol_age < 60:
+                _vol_when = "剛剛"
+            elif _vol_age < 3600:
+                _vol_when = f"{int(_vol_age // 60)} 分前"
+            else:
+                _vol_when = f"{int(_vol_age // 3600)} 時前"
+            st.markdown(f"{_vol_icon} 音量：{_vol['cur']}/{_vol['max']}（{_vol_pct}%）"
+                        f"<span style='opacity:.55;font-size:.8em'> · {_vol_when}</span>",
+                        unsafe_allow_html=True)
+
         # 狀態列 2：運作狀態和最後在線
         col1, col2 = st.columns(2)
         with col1:
@@ -810,7 +870,7 @@ def main():
     st.title("📱 設備管理")
     
     # 頂部操作欄
-    col1, col2, col3, col4, col5 = st.columns([1, 1, 1.5, 1.15, 1.25], gap="medium")
+    col1, col2, col3, col4, col5 = st.columns(5, gap="small")
 
     with col1:
         if st.button("➕ 新增設備", key="btn_add_device", use_container_width=True):
@@ -968,33 +1028,47 @@ def main():
             st.rerun()
 
     with col4:
-        if st.button("☀️ 防止休眠", key="btn_no_sleep", use_container_width=True,
-                     help="對目前連得上的設備套用防休眠設定。Quest 一旦真正休眠，adbd 會停止且"
-                          "無法遠端喚醒（不支援 Wake-on-LAN），所以只能事先預防。需趁設備醒著時執行。"):
-            st.session_state.no_sleep_requested = True
-
-    # 防休眠結果（執行後 rerun，訊息先存 session_state）
-    _ns = st.session_state.pop('no_sleep_result', None)
-    if _ns:
-        if _ns['total'] == 0:
-            st.warning("⚠️ 目前沒有連得上的設備，無法套用防休眠設定。\n\n"
-                       "Quest 一旦休眠，adbd 會整個停止且不支援 Wake-on-LAN，遠端無法喚醒——"
-                       "所以防休眠只能趁設備醒著（戴上頭盔或剛開機）時先設定好。")
-        elif _ns['fail']:
-            st.warning(f"⚠️ 防休眠設定：成功 {_ns['ok']}/{_ns['total']} 台，失敗 {len(_ns['fail'])} 台")
-            with st.expander(f"查看失敗的 {len(_ns['fail'])} 台", expanded=False):
-                for _n, _m in _ns['fail']:
-                    st.text(f"• {_n}：{_m}")
-        elif _ns['ok']:
-            st.success(f"✅ 已對 {_ns['ok']} 台套用防休眠設定")
-        if _ns.get('offline'):
-            st.caption(f"（略過 {_ns['offline']} 台目前連不上的設備——防休眠只能趁設備醒著時設定）")
-
-    with col5:
         if st.button("📦 安裝 helper", key="btn_install_helper", use_container_width=True,
                      help="對 USB 接著或無線連得上的設備安裝無線 ADB helper 並授權。"
                           "USB 接著的會一併開啟 5555 與無線偵錯。"):
             st.session_state.install_helper_requested = True
+
+    with col5:
+        if st.button("🔊 讀取音量", key="btn_volume_read", use_container_width=True,
+                     help="並行讀取所有連線設備目前的系統主音量，結果會顯示在每張設備卡片上。"):
+            st.session_state.volume_read_requested = True
+
+    # 音量控制：以「百分比」套用到所有連線設備（各台音量範圍可能不同，各自換算）
+    with st.expander("🔊 音量控制", expanded=False):
+        st.caption("調的是 Quest 的**系統主音量**。Unity 端自己的音量（例如音效腳本的 volume）"
+                   "會再乘在上面，這裡讀不到也調不到。套用後會立即改變戴著頭盔的人聽到的音量。")
+        _vc1, _vc2, _vc3 = st.columns([3, 1.3, 1])
+        with _vc1:
+            _vol_pct = st.slider("音量 (%)", min_value=0, max_value=100, value=50, step=5,
+                                 key="vol_pct_all")
+        with _vc2:
+            st.write("")
+            if st.button("套用到所有連線設備", key="btn_volume_apply_all", use_container_width=True):
+                st.session_state.volume_apply_request = {'pct': _vol_pct}
+        with _vc3:
+            st.write("")
+            if st.button("🔇 全部靜音", key="btn_volume_mute_all", use_container_width=True):
+                st.session_state.volume_apply_request = {'pct': 0}
+
+    # 音量操作的結果（執行後 rerun，訊息先存 session_state）
+    _vr = st.session_state.pop('volume_result', None)
+    if _vr:
+        if _vr['total'] == 0:
+            st.warning("⚠️ 目前沒有連得上的設備，無法讀取或調整音量。")
+        elif _vr['fail']:
+            st.warning(f"⚠️ {_vr['label']}：成功 {_vr['ok']}/{_vr['total']} 台，失敗 {len(_vr['fail'])} 台")
+            with st.expander(f"查看失敗的 {len(_vr['fail'])} 台", expanded=True):
+                for _n, _m in _vr['fail']:
+                    st.text(f"• {_n}：{_m}")
+        else:
+            st.success(f"✅ {_vr['label']}：{_vr['ok']}/{_vr['total']} 台")
+        if _vr.get('offline'):
+            st.caption(f"（略過 {_vr['offline']} 台目前連不上的設備）")
 
     # 安裝 helper 的結果
     _ih = st.session_state.pop('install_helper_result', None)
@@ -1079,43 +1153,65 @@ def main():
         time.sleep(0.3)
         st.rerun()
 
-    # 執行防休眠：只對 adb 狀態為 device 的設備套用
-    if st.session_state.pop('no_sleep_requested', False):
-        _adb_m = st.session_state.adb_manager
-        _all_ns = st.session_state.device_registry.get_all_devices()
-        _live_ns = {d.get('serial') for d in _adb_m.get_devices(use_cache=False)
-                    if d.get('state') == 'device'}
-        _reachable = [d for d in _all_ns if d.connection_string in _live_ns]
-        _unreachable = len(_all_ns) - len(_reachable)
+    # 執行音量讀取／套用：只對 adb 狀態為 device 的設備
+    _vol_read = st.session_state.pop('volume_read_requested', False)
+    _vol_apply = st.session_state.pop('volume_apply_request', None)
+    if _vol_read or _vol_apply:
+        # 必須在主執行緒先取出 adb_manager：worker thread 沒有 ScriptRunContext，
+        # 在裡面碰 st.session_state 會直接拋例外。
+        _adb_vol = st.session_state.adb_manager
+        _all_vol = st.session_state.device_registry.get_all_devices()
+        _live_vol = {d.get('serial') for d in _adb_vol.get_devices(use_cache=False)
+                     if d.get('state') == 'device'}
+        _reach_vol = [d for d in _all_vol if d.connection_string in _live_vol]
+        _offline_vol = len(_all_vol) - len(_reach_vol)
+        _cache_vol = st.session_state.setdefault('device_volume', {})
+        _fail_vol, _ok_vol = [], 0
 
-        if not _reachable:
-            st.session_state.no_sleep_result = {
-                'ok': 0, 'total': 0, 'fail': [], 'offline': _unreachable}
-            st.warning("⚠️ 目前沒有連得上的設備。防休眠設定必須趁設備醒著時套用——"
-                       "Quest 休眠後 adbd 會停止，無法遠端操作。")
+        if not _reach_vol:
+            st.session_state.volume_result = {
+                'label': '', 'ok': 0, 'total': 0, 'fail': [], 'offline': _offline_vol}
         else:
-            _nsp = st.progress(0.0, text=f"對 {len(_reachable)} 台套用防休眠設定…")
-            _ns_ok, _ns_fail = 0, []
-            for _i, _d in enumerate(_reachable):
-                try:
-                    _r_ok, _r_msg = _adb_m.prevent_sleep(_d.connection_string)
-                except Exception as _e:
-                    _r_ok, _r_msg = False, f"例外：{_e}"
-                if _r_ok:
-                    _ns_ok += 1
-                else:
-                    _ns_fail.append((_d.display_name, _r_msg[:150]))
-                try:
-                    _nsp.progress((_i + 1) / len(_reachable))
-                except Exception:
-                    pass
-            _nsp.empty()
-            st.session_state.no_sleep_result = {
-                'ok': _ns_ok, 'total': len(_reachable),
-                'fail': _ns_fail, 'offline': _unreachable}
-            logger.info(f"☀️ 防休眠：成功 {_ns_ok}/{len(_reachable)}")
+            if _vol_apply:
+                _pct = _vol_apply['pct']
+                _spin = f"將 {len(_reach_vol)} 台設備音量設為 {_pct}%…"
+                _label = "靜音" if _pct == 0 else f"套用音量 {_pct}%"
+
+                def _apply_one(dev):
+                    return dev, _adb_vol.set_volume(dev.connection_string, percent=_pct)
+
+                from concurrent.futures import ThreadPoolExecutor
+                with st.spinner(_spin):
+                    with ThreadPoolExecutor(max_workers=min(8, len(_reach_vol))) as _ex:
+                        _applied = list(_ex.map(_apply_one, _reach_vol))
+                for _dev, (_s_ok, _s_msg) in _applied:
+                    if _s_ok:
+                        _ok_vol += 1
+                    else:
+                        _fail_vol.append((_dev.display_name, _s_msg))
+            else:
+                _label = "讀取音量"
+
+            # 無論讀取或套用，最後都重讀一次實際值更新卡片顯示（以設備實際狀態為準）
+            with st.spinner("讀取實際音量…"):
+                _fresh = _adb_vol.get_volume_batch([d.connection_string for d in _reach_vol])
+            for _dev in _reach_vol:
+                _info = _fresh.get(_dev.connection_string)
+                if _info:
+                    _cache_vol[_dev.device_id] = {**_info, 'ts': datetime.now()}
+                    if not _vol_apply:
+                        _ok_vol += 1
+                elif not _vol_apply:
+                    _fail_vol.append((_dev.display_name, "讀不到音量（設備睡著，或此指令不被支援）"))
+
+            st.session_state.volume_result = {
+                'label': _label, 'ok': _ok_vol, 'total': len(_reach_vol),
+                'fail': _fail_vol, 'offline': _offline_vol}
+            logger.info(f"🔊 {_label}：成功 {_ok_vol}/{len(_reach_vol)}")
         time.sleep(0.3)
         st.rerun()
+
+
 
 
 
